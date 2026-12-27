@@ -36,12 +36,19 @@ async function test(){
     const ctx=await browser.newContext({locale:"zh-CN",reducedMotion:"reduce",viewport:{width:1344,height:845}});
     const page=await ctx.newPage();
     page.setDefaultTimeout(9000);
-    const errors=[],calls=[];
+    const errors=[],calls=[],manual=[],resolveRequests=[];
+    await page.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{
+      writeText:async text=>{window.copiedRequest=text;}
+    }}));
     page.on("pageerror",e=>errors.push(e.message));
     page.on("console",msg=>{if(msg.type()==="error")errors.push(msg.text());});
     await page.route("**/*",route=>{
       const url=new URL(route.request().url());
       if(url.origin!==base){errors.push("unexpected network request");return route.abort();}
+      if(url.pathname==="/api/sync-dy"){
+        manual.push(route.request().postDataJSON().manual);
+        resolveRequests.push(route.request().postDataJSON().resolveShares);
+      }
       if(["/api/sync","/api/auto","/api/online","/api/sample"].includes(url.pathname))calls.push(url.pathname);
       return route.continue();
     });
@@ -110,15 +117,82 @@ async function test(){
     await page.waitForFunction(()=>document.querySelector("h1")?.textContent.includes("比较模型"));
     assert.equal(await loc("#query").inputValue(),"固定种子");
     assert.equal(await loc("#scope").inputValue(),"all");
+    await click("#feed");await click('[data-feed-site="dy"]');
+    await wait("#dyInput");
+    assert(await loc("#dyUpdate").isDisabled());
+    assert.match(await loc("#modal").innerText(),/仅手动导入/);
+    const video="1000000000000000001",note="1000000000000000002";
+    await loc("#dyInput").evaluate((input,{video,note})=>{
+      const data=new DataTransfer();
+      data.setData("text/html",'<a href="https://www.douyin.com/video/'+video+'?from=example">练习布光</a>'+
+        '<a href="https://www.douyin.com/note/'+note+'">白卡图文</a>'+
+        '<a href="https://example.invalid/video/'+note+'">忽略</a>'+
+        '<img src="https://example.invalid/image.png"><script>window.pasteRan=true<\/script>');
+      input.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}));
+    },{video,note});
+    assert.equal(await loc("#dyInput").inputValue(),"https://www.douyin.com/video/"+video+"\t练习布光\nhttps://www.douyin.com/note/"+note+"\t白卡图文\n");
+    assert(!(await page.evaluate(()=>window.pasteRan)));
+    const picked=await page.evaluate(id=>clipboardWorks('SourceURL:https://www.douyin.com/user/demo\n<a href="/video/'+id+'">标题</a>'),video);
+    assert.deepEqual(picked,["https://www.douyin.com/video/"+video+"\t标题"]);
+    await page.clock.fastForward(15*60*1000);
+    assert.deepEqual(manual,[]);
+    await click("#dyUpdate");
+    await page.waitForFunction(()=>document.querySelector("#dyStatus")?.textContent.includes("本次新增 2 项"));
+    assert.equal(await loc('[data-scope="dy-updates"] b').innerText(),"2");
+    await snap("douyin");
+    await click("#dyPrompt");
+    await page.waitForFunction(()=>window.copiedRequest?.includes("updates --source dy --batch "));
+    assert.match(await page.evaluate(()=>window.copiedRequest),/不更新收藏夹/);
+    await click("#feed");await click('[data-feed-site="dy"]');
+    await loc("#dyFile").setInputFiles({name:"本机清单.json",mimeType:"application/json",
+      buffer:Buffer.from('{"items":[{"id":'+video+',"desc":"练习布光"}]}')});
+    await wait("#dyFileName");
+    await page.clock.fastForward(30*60*1000);
+    assert.deepEqual(manual,[true]);
+    await click("#dyUpdate");
+    await page.waitForFunction(()=>document.querySelector("#dyStatus")?.textContent.includes("本次新增 0 项"));
+    assert.equal(await loc('[data-scope="dy-updates"] b').innerText(),"2");
+    assert.equal(await loc('[data-scope="dy-favorites"] b').innerText(),"2");
+    await click('[data-scope="dy-updates"]');
+    await page.waitForFunction(id=>document.querySelector(".ident")?.textContent===id,video);
+    assert.equal(await loc(".result").count(),2);
+    await loc(".result").filter({hasText:"白卡图文"}).click();
+    await page.waitForFunction(id=>document.querySelector(".ident")?.textContent===id,note);
+    assert((await loc("#reader a").evaluateAll(list=>list.map(a=>a.href))).some(u=>u.endsWith("/note/"+note)));
+    await click("#feed");await wait("#dyInput");
+    await loc("#dyInput").fill("复制打开抖音，看看【示例的作品】夜景布光 https://v.douyin.com/ExampleCode/");
+    await wait("#dyNetwork");
+    assert.match(await loc("#dyUpdate").innerText(),/联网展开短链并更新/);
+    await page.clock.fastForward(20*60*1000);
+    assert.deepEqual(resolveRequests,[false,false]);
+    await click("#dyUpdate");
+    await page.waitForFunction(()=>document.querySelector("#dyStatus")?.textContent.includes("本次新增 1 项"));
+    assert.equal(await loc('[data-scope="dy-favorites"] b').innerText(),"3");
+    assert.equal(await loc('[data-scope="dy-updates"] b').innerText(),"1");
+    await click('[data-feed-site="bili"]');
+    assert.equal(await loc('[data-scope="updates"] b').innerText(),"1");
+    await page.keyboard.press("Escape");
+    await click("#home");await page.waitForFunction(()=>document.querySelector("#scope").value==="all");
+    await page.clock.fastForward(30*60*1000);
+    assert.deepEqual(manual,[true,true,true]);
+    assert.deepEqual(resolveRequests,[false,false,true]);
     for(const width of [1920,1366,981,820,801,800,768,390,360,320]){
       await page.setViewportSize({width,height:820});
       await fit();
       if(width<=800){await click(".result");await fit();if(width===390)await snap("phone");await click(".back");}
-      await click("#feed");await wait("#feedPrompt");await fit();await page.keyboard.press("Escape");
+      await click("#feed");await wait("#feedPrompt");await fit();
+      await click('[data-feed-site="dy"]');await wait("#dyPrompt");await fit();
+      if(width===390)await snap("douyin-phone");
+      await loc("#dyInput").fill("https://v.douyin.com/ExampleCode/");
+      await wait("#dyNetwork");await fit();
+      if(width===320)await snap("douyin-short");
+      await page.keyboard.press("Escape");
     }
     assert.deepEqual(calls,["/api/sync","/api/sync"]);
+    assert.deepEqual(manual,[true,true,true]);
+    assert.deepEqual(resolveRequests,[false,false,true]);
     assert.deepEqual(errors,[]);
-    console.log("Offline demo, timed cue, AI excerpt, note, refresh, simulated manual sync, idle and 10 widths passed.");
+    console.log("Offline demo, timed cue, AI excerpt, note, refresh, simulated Bilibili sync, Douyin card paste, JSON, dedup, separate histories, manual AI handoff, idle and 10 widths passed.");
   } finally {
     if(browser)await browser.close();
     if(base && child.exitCode==null){

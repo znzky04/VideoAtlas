@@ -378,6 +378,9 @@ def attach_local(rows):
             if row["title"] == key and data.get("title"):
                 row["title"] = clean(data["title"], 140)
             warn(row, "时间轴来自导入的字幕。请结合片长、分 P 和画面核对。")
+
+
+def attach_notes(rows):
     for path in sorted(NOTES.glob("*/*.md"), reverse=True):
         key = path.parent.name
         if key in rows:
@@ -596,6 +599,9 @@ def build(persist=True):
     add_guides(rows)
     attach_public(rows)
     attach_local(rows)
+    import douyin
+    info["dy_revision"] = douyin.attach(rows)
+    attach_notes(rows)
     attach_samples(rows)
     if not rows and load(INDEX, {}, 100_000_000).get("rows"):
         raise WatchError("这次没有找到本机收藏目录。未覆盖已有快照。")
@@ -610,6 +616,8 @@ def build(persist=True):
         row["noted"] = any(k in ("使用笔记", "旧笔记", "旧报告") for k, _ in row["docs"])
     info["counts"] = dict(Counter(r["source"] for r in rows.values()))
     info["favorites"] = dict(Counter(r["source"] for r in rows.values() if r["group"] == "收藏"))
+    info["dy_favorites"] = sum(r["source"] == "dy" and (r["group"] == "收藏" or bool(r.get("dy_order")))
+                               for r in rows.values())
     info["public"] = sum(bool(r.get("public_order")) for r in rows.values())
     info["updates"] = sum(bool(r.get("new_order")) for r in rows.values())
     info["available"] = sum(r["usable"] for r in rows.values())

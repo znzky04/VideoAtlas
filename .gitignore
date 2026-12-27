@@ -23,6 +23,7 @@
 !/assistant/catalog.py
 !/assistant/common.py
 !/assistant/desktop.py
+!/assistant/douyin.py
 !/assistant/online.py
 !/assistant/prepare.py
 !/assistant/public_page.cjs
@@ -43,5 +44,6 @@
 !/assistant/tests/test_local.py
 !/assistant/tests/test_online.py
 !/assistant/tests/test_demo.py
+!/assistant/tests/test_douyin.py
 !/assistant/tests/browser.cjs
 !/assistant/tests/serve_demo.py

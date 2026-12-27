@@ -7,7 +7,7 @@ import sys
 
 from actions import TASKS, change_queue, detail, packet, save_note, task, text_doc, writer
 from catalog import TAGS, snapshot
-from common import WatchError, parse_time, timestamp
+from common import MAX_FILE, WatchError, parse_time, timestamp
 from prepare import inbox_files, prepare
 from search import Library, SCOPE, get_row
 from subtitles import paired_inputs
@@ -22,10 +22,14 @@ def cli():
         return sub
     add("status", "查看本机资料范围")
     add("refresh", "重读旧目录和本地笔记")
-    s = add("sync", "手动联网更新一次指定的 B 站公开收藏夹")
-    s.add_argument("link", nargs="?", default="", help="第一次指定个人空间的公开夹链接")
+    s = add("sync", "手动更新一次 B 站公开夹或导入抖音清单")
+    s.add_argument("--source", choices=["bili", "dy"], default="bili")
+    s.add_argument("link", nargs="?", default="", help="B 站公开夹链接，或抖音作品链接 / 编号")
+    s.add_argument("--file", help="抖音 TXT 或 JSON 清单路径，- 表示从标准输入读取")
+    s.add_argument("--resolve-shares", action="store_true", help="手动联网展开本次粘贴的抖音作品短链")
     s.add_argument("--full", action="store_true", help="重新展开整夹，保留历史")
     s = add("updates", "离线查看最近一批或指定日期以来发现的收藏")
+    s.add_argument("--source", choices=["bili", "dy"], default="bili")
     s.add_argument("--since", default="", help="按本机首次发现日期，例如 2026-12-27")
     s.add_argument("--batch", default="", help="按当时的发现时间回查")
     s = add("sample", "按需检查一条 B 站讲解的公开开头，最多 26 秒")
@@ -126,16 +130,41 @@ def run(args):
         else:
             info = snapshot()["info"]
         import online
+        import douyin
         public = online.summary(online.state())
+        dy = douyin.summary(douyin.state())
         if args.json:
-            emit(dict(info, feed=public))
+            emit(dict(info, feed=public, douyin=dy))
         else:
             print(status_line(info))
             if public["configured"]:
                 print(f"公开夹「{public['name']}」可查 {public['visible']} / 页面显示 {public['total']} 项，"
                       f"最近一批新增 {public['updates']} 项，检查于 {public['checked']}。")
+            if dy["configured"]:
+                print(f"抖音清单上次导入于 {dy['checked']}，当次新增 {dy['added']} 项。未检查线上收藏。")
+                if dy["lastChange"]:
+                    print(f"最近有新增的一批发现于 {dy['lastChange']}，共 {dy['updates']} 项。")
     elif cmd == "sync":
+        if args.source == "dy":
+            import douyin
+            if args.full or args.link and args.file is not None:
+                raise WatchError("抖音仅支持增量清单，请只传作品链接或 --file 文件。")
+            if args.resolve_shares and not (args.link or args.file == "-"):
+                raise WatchError("仅能联网展开本次粘贴的短链。请提供作品链接或通过 --file - 读入分享文字。")
+            if args.file == "-":
+                text = sys.stdin.read(MAX_FILE + 1)
+            else:
+                text = args.link or douyin.from_file(args.file)
+            out = douyin.sync(text, resolve_shares=args.resolve_shares)
+            if args.json:
+                emit(out)
+            else:
+                print(f"抖音本机清单核对 {out['inspected']} 项，本次新增 {out['added']} 项。未访问账号。")
+                print("用 updates --source dy 查看最近有新增的一批。")
+            return 0
         import online
+        if args.file is not None or args.resolve_shares:
+            raise WatchError("导入抖音清单请指定 --source dy。")
         out = online.sync(args.link, full=args.full)
         if args.json:
             emit(out)
@@ -145,7 +174,7 @@ def run(args):
             print("最近一批见 search --scope updates。未读到的旧条目保留。")
     elif cmd == "updates":
         import online
-        rows = online.updates(args.since, args.batch)
+        rows = online.updates(args.since, args.batch, args.source)
         if args.json:
             emit(rows)
         else:

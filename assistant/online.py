@@ -226,9 +226,12 @@ def sync(link="", *, full=False):
     return {**summary(feed), "changed": changed, "ids": feed["updates"][:20] if feed["added"] else []}
 
 
-def updates(since="", batch=""):
+def updates(since="", batch="", source="bili"):
     from catalog import snapshot
-    feed = state()
+    import douyin
+    feed = douyin.state() if source == "dy" else state()
+    if not feed and source == "dy":
+        return []
     if not feed:
         raise WatchError("还没有指定公开收藏夹。")
     if since and batch:
@@ -244,25 +247,31 @@ def updates(since="", batch=""):
     if batch and batch not in batches:
         raise WatchError("没有这个发现批次。用 updates --since 加日期查找。")
     data = snapshot()["rows"]
+    valid = c.DY_ID if source == "dy" else c.BV
     out = []
     for stamp in sorted(batches, reverse=True):
         if stamp < since or not since and stamp != (batch or feed["lastChange"]):
             continue
         for key in batches[stamp]:
             row = data.get(key)
-            if row and c.BV.fullmatch(key):
+            if row and valid.fullmatch(key):
                 out.append(dict(id=key, found=stamp, title=row["title"], label=row["label"],
-                                current=bool(row.get("public_order")), url=c.public_url(key)))
+                                current=bool(row.get("dy_order" if source == "dy" else "public_order")),
+                                url=c.public_url(key, row["kind"])))
     return out
 
 
-def feed_request():
-    feed = state()
+def feed_request(source="bili"):
+    import douyin
+    if source not in SITES:
+        raise WatchError("请选择收藏来源。")
+    feed = douyin.state() if source == "dy" else state()
+    extra = " --source dy" if source == "dy" else ""
     if not feed.get("updates"):
         raise WatchError("暂时没有记录到新作品。")
     return (f"请先读本机「{c.ROOT / '给AI看.md'}」。用 VideoAtlas 看我在 "
-            f"{feed['lastChange'].replace('T',' ')} 发现的 {len(feed['updates'])} 个 B 站收藏。"
-            f"不更新收藏夹。先用 updates --batch {feed['lastChange']} 查这批资料，按主题归纳，选出最值得我看的 3 条。"
+            f"{feed['lastChange'].replace('T',' ')} 发现的 {len(feed['updates'])} 个 {SITES[source]}收藏。"
+            f"不更新收藏夹。先用 updates{extra} --batch {feed['lastChange']} 查这批资料，按主题归纳，选出最值得我看的 3 条。"
             "仅查本机已有素材。缺少证据时列出需要的片段，等我要求再联网。分别标出标题线索、作者简介、旧笔记、"
             "实际转写和查看画面的时间范围。仅凭开头不能概括全片。"
             "给我能直接尝试的做法，把有依据的步骤和限制写入使用笔记。不要批量下载。")

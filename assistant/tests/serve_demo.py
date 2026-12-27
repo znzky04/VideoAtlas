@@ -17,6 +17,7 @@ def serve():
         c.INDEX = c.STORE / "catalog.json"
         c.DY, c.BRIDGE, c.ART = (root / key for key in ("dy", "jobs", "guides"))
         import online
+        import douyin
         import server
         import public_sample
         from test_online import A, B, C, D, E, capture
@@ -28,6 +29,12 @@ def serve():
                 return {"rows": [dict(id=E, title="示例工作流", author="演示")]}
             raise c.WatchError("仅允许离线测试。")
 
+        def share(code, timeout):
+            if code != "ExampleCode":
+                raise c.WatchError("模拟短链未识别。")
+            return "https://www.douyin.com/video/1000000000000000003"
+
+        douyin.resolve_share = share
         online.read_public = public_sample.read_public = fake
         with server.Server((server.HOST, 0), server.Handler) as http:
             http.viewer = server.Viewer()

@@ -10,7 +10,7 @@ from catalog import TAGS
 from common import WatchError, identity, public_url
 
 GUIDE = re.compile(r"guide-[0-9a-f]{16}")
-SCOPE = ("all", "available", "favorites", "notes", "queue", "missing", "recent", "public", "updates")
+SCOPE = ("all", "available", "favorites", "notes", "queue", "missing", "recent", "public", "updates", "dy-favorites", "dy-updates")
 SHORT = "短链接不能离线识别。请在浏览器打开，复制地址栏里的完整链接，或提供本地文件。"
 ALIAS = [
     ("固定种子", "固定随机种子", "相同种子", "锁定种子", "锁种", "种子固定", "固定seed", "固定噪声", "不换种子", "种子不变", "保持种子", "fixed"),
@@ -137,6 +137,10 @@ def brief(r, hit=None):
 
 
 def scope_match(row, scope):
+    if scope == "dy-favorites":
+        return row["source"] == "dy" and (row["group"] == "收藏" or bool(row.get("dy_order")))
+    if scope == "dy-updates":
+        return bool(row.get("dy_new_order"))
     if scope in ("public", "updates"):
         return bool(row.get("public_order" if scope == "public" else "new_order"))
     if scope == "available":
@@ -271,8 +275,11 @@ class Library:
             raise WatchError("查询过长或页码无效。")
         ranked = self.ranked(q)
         scope_rows = [(k, h) for k, h in ranked if scope_match(self.rows[k], scope)]
-        if not q and scope in ("updates", "public"):
-            order = "public_order" if scope == "public" else "new_order"
+        if not q and scope == "dy-favorites":
+            scope_rows.sort(key=lambda pair: (not self.rows[pair[0]].get("dy_order"),
+                                              self.rows[pair[0]].get("dy_order") or self.rows[pair[0]]["order"]))
+        elif not q and scope in ("updates", "public", "dy-updates"):
+            order = {"updates": "new_order", "public": "public_order", "dy-updates": "dy_new_order"}[scope]
             scope_rows.sort(key=lambda pair: self.rows[pair[0]][order])
         counts = Counter(self.rows[k]["source"] for k, _ in scope_rows)
         matches = [(k, h) for k, h in scope_rows if source == "all" or self.rows[k]["source"] == source]

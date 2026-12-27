@@ -20,7 +20,7 @@ class OfflineDemo(unittest.TestCase):
         cls.root = Path(folder.name) / "临时 资料库"
         cls.app = cls.root / "assistant"
         cls.app.mkdir(parents=True)
-        for name in ("common", "catalog", "watch", "online", "actions", "prepare", "search", "subtitles"):
+        for name in ("common", "catalog", "watch", "online", "douyin", "actions", "prepare", "search", "subtitles"):
             shutil.copyfile(APP / (name + ".py"), cls.app / (name + ".py"))
         cls.files = [APP.parent / "examples" / name for name in ("示例 · 比较模型.srt", "示例 · 玻璃布光.vtt")]
         # Old installations sometimes had data in an adjacent project. It must stay out.

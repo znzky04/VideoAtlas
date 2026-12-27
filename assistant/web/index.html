@@ -14,7 +14,7 @@
   <button id="home" class="brand" aria-label="VideoAtlas 首页"><img src="/mark.svg" alt="">VideoAtlas</button>
   <nav id="nav" aria-label="资料库">
     <button data-view="all" class="active">资料库</button>
-    <button id="feed" title="查看记录或手动更新公开收藏夹">公开收藏<span id="newCount"></span></button>
+    <button id="feed" title="查看记录或手动更新收藏">收藏更新<span id="newCount"></span></button>
     <button data-view="queue">待看<span id="pending"></span></button>
     <button data-view="notes">使用笔记</button>
   </nav>
@@ -46,8 +46,10 @@
         <select id="scope" aria-label="资料范围">
           <option value="all">所有资料</option>
           <option value="available">有本地素材</option>
-          <option value="updates">公开夹新增</option>
-          <option value="public">公开夹全部</option>
+          <option value="updates">B 站新增</option>
+          <option value="public">B 站公开夹</option>
+          <option value="dy-updates">抖音新增</option>
+          <option value="dy-favorites">抖音收藏</option>
           <option value="favorites">旧收藏快照</option>
           <option value="recent">最近添加</option>
           <option value="missing">缺本地素材</option>

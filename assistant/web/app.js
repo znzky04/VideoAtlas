@@ -673,10 +673,17 @@ function addDialog() {
 let checking=false, feedError="", stopped=false, searching=false;
 function feedStatus() {
   const feed=state.info?.feed||{};
-  $("#newCount").textContent=feedError?"!":feed.updates||"";
+  const dy=state.info?.douyin||{};
+  $("#newCount").textContent=feedError?"!":(feed.updates||0)+(dy.updates||0)||"";
   $("#feed").classList.toggle("alert",!!feedError);
-  $("#feed").classList.toggle("updated",!feedError && $("#scope").value==="updates" && state.view==="all");
-  $("#feed").title=feedError || (feed.configured?"最近检查 "+feed.checked.replace("T"," ")+" · 仅手动更新":"指定公开收藏夹");
+  $("#feed").classList.toggle("updated",!feedError && ["updates","dy-updates"].includes($("#scope").value) && state.view==="all");
+  $("#feed").title=feedError || "最近有新增的批次 · B 站 "+(feed.updates||0)+" 项 · 抖音 "+(dy.updates||0)+" 项 · 仅手动更新";
+}
+function enableFeedActions() {
+  checking=false;
+  for(const b of $$("[data-sync]",modal))b.disabled=false;
+  const input=$("#dyInput");
+  if(input)input.dispatchEvent(new Event("dy-toggle"));
 }
 async function checkFeed(full=false, link="") {
   if(checking || stopped)return;
@@ -700,42 +707,156 @@ async function checkFeed(full=false, link="") {
     set(e.message+" 已保留原记录。",true);
     if(!msg?.isConnected)toast("公开夹更新失败，已保留原记录。",6);
   } finally {
-    checking=false;
-    for(const b of $$("[data-sync]",modal))b.disabled=false;
+    enableFeedActions();
     if(!stopped)feedStatus();
   }
 }
+function feedHeader(site) {
+  show("收藏更新");
+  const tabs=el("div","tasks feed-sites");
+  for(const [key,title] of [["bili","B 站公开夹"],["dy","抖音清单"]]){
+    const tab=button(title,()=>{if(key!==site)key==="dy"?dyDialog():feedDialog();},site===key?"active":"",key);
+    tab.dataset.feedSite=key;tab.setAttribute("aria-pressed",String(key===site));tabs.append(tab);
+  }
+  modal.append(tabs);
+}
+function feedChoices(options) {
+  const choices=el("div","public-choice");
+  for(const [label,count,scope] of options) {
+    const b=button(label,()=>{dialog.close();goView("all","",scope);});
+    b.dataset.scope=scope;
+    b.append(el("b","",String(count)));choices.append(b);
+  }
+  return choices;
+}
+function feedPrompt(site,count) {
+  const request=button("复制给 AI 筛选并总结新增",async()=>{
+    const item=await api("feed-request",{source:site});
+    if(await copy(item.text,"已复制。粘贴给能读本机资料的 AI 即可。",5))dialog.close();
+  },"light","spark");
+  request.id=site==="dy"?"dyPrompt":"feedPrompt";request.disabled=!count;
+  return request;
+}
+function clipboardWorks(html) {
+  // Read only anchors from an inert template. Nothing from it is mounted in the page.
+  if(!html || html.length>4000000)return [];
+  const template=document.createElement("template");
+  template.innerHTML=html;
+  const links=new Map();
+  const fromDouyin=/^SourceURL:https:\/\/(?:www\.|m\.)?douyin\.com\//im.test(html);
+  for(const a of $$("a[href]",template.content)) {
+    let u;
+    try { u=new URL(a.getAttribute("href"),fromDouyin?"https://www.douyin.com/":undefined); } catch {continue;}
+    if(!/^https?:$/.test(u.protocol) || !["www.douyin.com","douyin.com","m.douyin.com","www.iesdouyin.com","iesdouyin.com"].includes(u.host)
+        || u.username || u.password)continue;
+    const work=/^\/(?:share\/)?(video|note)\/([0-9]{16,20})\/?$/.exec(u.pathname);
+    const modalIds=u.searchParams.getAll("modal_id");
+    if(modalIds.length>1 || (work && modalIds.length && work[2]!==modalIds[0]))continue;
+    const key=work?.[2] || modalIds[0];
+    if(!key || !/^[0-9]{16,20}$/.test(key))continue;
+    const kind=work?.[1] || "video";
+    const title=a.textContent.replace(/\s+/g," ").trim().slice(0,200);
+    const url="https://www.douyin.com/"+kind+"/"+key;
+    if(!links.has(key) || title)links.set(key,url+(title && !title.includes("://")?"\t"+title:""));
+  }
+  return [...links.values()];
+}
+function dyDialog(message="") {
+  const f=state.info.douyin || {};
+  feedHeader("dy");
+  const when=stamp=>stamp.slice(0,19).replace("T"," ");
+  const count=state.info.dy_favorites ?? state.info.favorites.dy ?? 0;
+  const summary=f.configured ? "上次导入 "+when(f.checked)+" · 当次新增 "+f.added+" 项"
+    : count ? "本机旧快照 "+(state.info.dy_date||"")+" · "+count+" 项":"还没有导入过抖音清单。";
+  const status=el("p",f.error?"error":message?"success":"muted",f.error||message);
+  status.id="dyStatus";status.setAttribute("role","status");
+  const input=el("textarea");input.id="dyInput";input.rows=3;input.spellcheck=false;
+  input.placeholder="粘贴手机分享文字、完整作品链接或作品编号，每行一条";
+  input.setAttribute("aria-label","抖音作品清单");
+  const file=el("input");file.type="file";file.accept=".txt,.json";file.hidden=true;
+  const fileName=el("p","small-note");fileName.id="dyFileName";fileName.hidden=true;
+  const pick=button("选择清单",()=>file.click(),"light","folder");pick.id="dyPick";
+  const line=el("div","action-row dy-import");
+  const network=el("p","small-note","仅向抖音发送你粘贴的短码，最多 10 条。不会发送标题或查询参数，也不会打开跳转后的作品。");
+  network.id="dyNetwork";network.hidden=true;
+  const hasShort=()=>!file.files.length && /https:\/\/v\.douyin\.com\//i.test(input.value);
+  const error=msg=>{status.className="error";status.textContent=msg;};
+  const update=button("更新抖音收藏",async()=>{
+    if(checking || stopped)return;
+    checking=true;update.disabled=pick.disabled=input.disabled=true;
+    const resolveShares=hasShort();
+    status.className="muted";status.textContent=resolveShares?"正在向抖音请求作品地址…":"正在本机核对清单…";
+    try {
+      const selected=file.files[0];
+      if(selected && selected.size>8388608)throw Error("单份清单请控制在 8 MiB 内。");
+      const text=selected?new TextDecoder("utf-8",{fatal:true}).decode(await selected.arrayBuffer()):input.value;
+      const r=await api("sync-dy",{manual:true,text,resolveShares});
+      await info();
+      if(r.changed && !drafts.size && !zoom.open && !state.multi && !$(".player"))await search(false,state.id);
+      const result="核对 "+r.inspected+" 项，本次新增 "+r.added+" 项。"+(!r.added && r.updates?"保留上次新增。":"");
+      if(status.isConnected)dyDialog(result);else toast(result,5);
+    } catch(e) {
+      const msg=e instanceof TypeError?"文件无法读取，请选择 UTF-8 清单。":e.message;
+      if(status.isConnected)error(msg);else toast(msg,6);
+    } finally {
+      pick.disabled=input.disabled=false;enableFeedActions();
+    }
+  },"primary","refresh");
+  file.id="dyFile";update.id="dyUpdate";
+  function toggle(){
+    const short=hasShort();
+    network.hidden=!short;
+    update.lastChild.textContent=short?"联网展开短链并更新":"更新抖音收藏";
+    update.disabled=checking || !file.files.length && !input.value.trim();
+  }
+  input.addEventListener("dy-toggle",toggle);
+  input.oninput=()=>{status.textContent="";toggle();};
+  input.onpaste=e=>{
+    if(/https:\/\/v\.douyin\.com\//i.test(e.clipboardData?.getData("text/plain")||""))return;
+    const works=clipboardWorks(e.clipboardData?.getData("text/html"));
+    if(!works.length)return;
+    e.preventDefault();
+    const sep=input.selectionStart && input.value[input.selectionStart-1]!=="\n"?"\n":"";
+    input.setRangeText(sep+works.join("\n")+"\n",input.selectionStart,input.selectionEnd,"end");
+    status.className="muted";status.textContent="提取到 "+works.length+" 个作品链接，请核对后再更新。";toggle();
+  };
+  file.onchange=()=>{
+    const selected=file.files[0];if(!selected)return;
+    fileName.replaceChildren(selected.name+"　",button("移除",()=>{
+      file.value="";input.hidden=false;fileName.hidden=true;status.textContent="";toggle();
+    },"text-btn"));fileName.hidden=false;input.hidden=true;status.textContent="";toggle();
+  };
+  toggle();line.append(pick,update);
+  const help=el("details","dy-help");
+  help.append(el("summary","","怎么批量添加？"),el("p","muted",
+    "手机上打开单条作品，点分享，若有「复制链接」就粘贴整段文字。电脑上选中作品卡片复制粘贴，或点开作品按 Ctrl+L、Ctrl+C 复制地址栏。也可选 UTF-8 的 TXT 或 JSON 清单，单次最多 2000 条、8 MiB。"));
+  modal.append(feedChoices([["最近新增",f.updates||0,"dy-updates"],["本机收藏",count,"dy-favorites"]]),
+    el("p","muted",summary),el("p","small-note","仅手动导入，保留旧收藏。不会登录抖音或检查线上账号。"),
+    input,file,fileName,network,line,status,help);
+  if(f.updates)modal.append(el("hr"),el("p","small-note","最近一批发现于 "+when(f.lastChange)+"，按本机已有资料整理。"),feedPrompt("dy",f.updates));
+}
 function feedDialog(message="") {
   const f=state.info.feed;
-  show("公开收藏");
+  feedHeader("bili");
   const status=el("p",feedError?"error":"muted",message||feedError||f.error||"");
   status.id="syncResult";status.setAttribute("role","status");
   if(!f.configured) {
     const field=el("input","feed-field");
     field.placeholder="粘贴 B 站个人空间的公开收藏夹链接";field.setAttribute("aria-label","公开收藏夹链接");field.maxLength=1500;
     const add=button("读取公开收藏夹",()=>checkFeed(true,field.value.trim()),"primary","bookmark");
-    add.dataset.sync="1";
+    add.dataset.sync="1";add.disabled=checking;
     modal.append(el("p","muted","只读取你指定的一个 B 站公开自建收藏夹。仅手动更新，打开本页和查看历史记录不会联网。"),field,status,add);
     field.focus();return;
   }
   const heading=el("div","sync-time");
   heading.append(icon("bili"),"B 站", link("打开原收藏夹",f.url));
-  const choices=el("div","public-choice");
-  for(const [label,count,scope] of [["最近新增",f.updates,"updates"],["可查作品",f.visible,"public"]]){
-    const b=button(label,()=>{dialog.close();goView("all","",scope);});
-    b.dataset.scope=scope;
-    b.append(el("b","",String(count)));choices.append(b);
-  }
+  const choices=feedChoices([["最近新增",f.updates,"updates"],["可查作品",f.visible,"public"]]);
   const line=el("div","action-row");
   const check=button("检查更新",()=>checkFeed(),"primary","refresh");
   const all=button("重新核对整夹",()=>checkFeed(true),"light");
   for(const b of [check,all]){b.dataset.sync="1";b.disabled=checking;line.append(b);}
   const setting=el("p","muted","仅手动更新。查看最近新增和刷新本机索引都不会联网。");
-  const request=button("复制给 AI 筛选并总结新增",async()=>{
-    const item=await api("feed-request",{});
-    if(await copy(item.text,"已复制。粘贴给能读本机资料的 AI 即可。",5))dialog.close();
-  },"light","spark");
-  request.id="feedPrompt";request.disabled=!f.updates;
+  const request=feedPrompt("bili",f.updates);
   const gap=f.total-f.visible;
   const hint="B 站显示 "+f.total+" 项"+(gap>0?"，其中 "+gap+" 项未读到可用编号":"")+"。保留旧资料，不自动播放或下载。";
   modal.append(heading,el("h3","public-title",f.name),choices,
@@ -874,7 +995,7 @@ $("#multi").onclick=()=>selectMode(!state.multi);
 $("#resetSel").onclick=()=>{state.selected.clear();updateTray();};
 $("#chosen").onclick=chosenDialog;$("#batch").onclick=()=>taskDialog([...state.selected.keys()]);
 for(const b of $$("#nav button[data-view]"))b.onclick=()=>goView(b.dataset.view);
-$("#feed").onclick=async()=>{await info();feedDialog();};
+$("#feed").onclick=async()=>{await info();if($("#scope").value.startsWith("dy-") || state.source==="dy")dyDialog();else feedDialog();};
 $("#webSearch").onclick=onlineDialog;
 for(const b of $$("#sources button"))b.onclick=()=>{state.source=b.dataset.source;search();};
 $("#scope").onchange=()=>search();

@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 import online
+import douyin
 
 from actions import change_queue, detail, save_note, task, text_doc, writer
 from catalog import snapshot
@@ -28,7 +29,7 @@ from watch import process
 HOST = "127.0.0.1"
 PORT = 18562
 # Only reuse a viewer serving this installation, even when multiple copies are open.
-INSTANCE = {"app": "VideoAtlas", "version": 2, "library": hashlib.sha256(os.fsencode(APP)).hexdigest()[:20]}
+INSTANCE = {"app": "VideoAtlas", "version": 3, "library": hashlib.sha256(os.fsencode(APP)).hexdigest()[:20]}
 DEMO_FILES = (APP.parent / "examples" / "示例 · 比较模型.srt", APP.parent / "examples" / "示例 · 玻璃布光.vtt")
 
 
@@ -138,17 +139,26 @@ class Viewer:
                 raise WatchError("正在检查公开页，请稍后再试。")
             return self.reload_job(action, obj)
         if action == "feed-request":
-            return {"text": online.feed_request()}
-        if action in ("online", "sync"):
+            return {"text": online.feed_request(obj.get("source", "bili"))}
+        if action in ("online", "sync", "sync-dy"):
             if self.job["running"] or not self.public_lock.acquire(blocking=False):
                 raise WatchError("另一个任务正在处理，请稍后再试。")
             try:
                 if action == "online":
                     return online.discover(obj.get("q", ""), obj.get("site", "all"), 8)
                 # A stale page may still send scheduled requests. Require a fresh manual click.
-                if obj.get("manual") is not True or "due" in obj:
+                if obj.get("manual") is not True or "due" in obj or "auto" in obj:
                     raise WatchError("请刷新本机页面后手动检查更新。")
-                result = online.sync(obj.get("link", ""), full=obj.get("full") is True)
+                if action == "sync-dy":
+                    resolve = obj.get("resolveShares", False)
+                    if ("text" not in obj or set(obj) - {"manual", "text", "resolveShares"}
+                            or not isinstance(resolve, bool)):
+                        raise WatchError("请手动提交抖音清单内容。")
+                    result = douyin.sync(obj["text"], resolve_shares=resolve)
+                else:
+                    if obj.get("source", "bili") != "bili" or "text" in obj:
+                        raise WatchError("请在抖音页导入本机清单。")
+                    result = online.sync(obj.get("link", ""), full=obj.get("full") is True)
                 if result.get("changed"):
                     self.library()
                 return result
@@ -298,10 +308,11 @@ class Handler(BaseHTTPRequestHandler):
         req = url.path
         if self.command == "POST":
             size = int(self.headers.get("Content-Length", "0"))
+            limit = 18 * 1024 * 1024 if req == "/api/sync-dy" else 100000
             if (not req.startswith("/api/") or origin != "http://"+host
                     or self.headers.get("X-VideoAtlas") != "1"
                     or self.headers.get_content_type() != "application/json"
-                    or not 0 < size <= 100000):
+                    or not 0 < size <= limit):
                 self.reply({"error": "请通过本机页面提交。"}, 403)
                 return
             data = json.loads(self.rfile.read(size))
@@ -327,7 +338,11 @@ class Handler(BaseHTTPRequestHandler):
                 feed = online.summary(online.state())
             except WatchError as exc:
                 feed = {"configured": False, "error": str(exc)}
-            self.reply(dict(lib.data["info"], inbox=len(inbox_files()), feed=feed, demo=has_demo()))
+            try:
+                dy = douyin.summary(douyin.state())
+            except WatchError as exc:
+                dy = {"configured": False, "error": str(exc)}
+            self.reply(dict(lib.data["info"], inbox=len(inbox_files()), feed=feed, douyin=dy, demo=has_demo()))
         elif req == "/api/search":
             self.reply(lib.search(params.get("q", ""), params.get("source", "all"),
                                   params.get("scope", "all"), int(params.get("offset", 0)),
