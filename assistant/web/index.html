@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>VideoAtlas · 我的收藏</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <button id="home" class="brand" aria-label="VideoAtlas 首页"><img src="/mark.svg" alt="">VideoAtlas</button>
+  <nav id="nav" aria-label="资料库">
+    <button data-view="all" class="active">资料库</button>
+    <button id="feed" title="查看记录或手动更新公开收藏夹">公开收藏<span id="newCount"></span></button>
+    <button data-view="queue">待看<span id="pending"></span></button>
+    <button data-view="notes">使用笔记</button>
+  </nav>
+  <div class="head-actions">
+    <button id="about" aria-label="本机快照和用法" title="本机快照和用法"><i></i><span>本机快照</span></button>
+    <button id="refresh" class="icon" data-ico="refresh" title="刷新本机索引" aria-label="刷新本机索引"></button>
+    <button id="add" class="primary" data-ico="plus">添加素材</button>
+    <button id="quit" class="icon" data-ico="power" title="关闭本机服务" aria-label="关闭本机服务"></button>
+  </div>
+</header>
+<div id="job" role="status" hidden></div>
+<main>
+  <section id="collection" aria-label="搜索与结果">
+    <div class="finder">
+      <div class="search-wrap" data-ico="search">
+        <input id="query" autocomplete="off" spellcheck="false" maxlength="480" aria-label="搜索收藏" placeholder="搜问题、关键词或粘贴作品链接">
+        <button class="icon" id="clear" data-ico="x" aria-label="清空搜索" hidden></button>
+        <kbd>/</kbd>
+        <button id="webSearch" class="text-btn" title="选择网站，确认后再发送关键词">联网找</button>
+      </div>
+      <div class="filters" id="sources" aria-label="来源">
+        <button data-source="all" class="active">全部</button>
+        <button data-source="bili" data-ico="bili">B 站</button>
+        <button data-source="dy" data-ico="dy">抖音</button>
+        <button data-source="guide" data-ico="book">手册</button>
+        <button data-source="local" data-ico="file" hidden>本地</button>
+      </div>
+      <div class="scopebar">
+        <select id="scope" aria-label="资料范围">
+          <option value="all">所有资料</option>
+          <option value="available">有本地素材</option>
+          <option value="updates">公开夹新增</option>
+          <option value="public">公开夹全部</option>
+          <option value="favorites">旧收藏快照</option>
+          <option value="recent">最近添加</option>
+          <option value="missing">缺本地素材</option>
+        </select>
+        <span id="scopeTitle" hidden></span>
+        <span id="total" aria-live="polite"></span>
+        <button id="multi" data-ico="multi">多选</button>
+      </div>
+    </div>
+    <div id="results" tabindex="-1"></div>
+    <div id="tray" hidden>
+      <button id="chosen">已选</button>
+      <button id="resetSel">清空</button>
+      <button class="primary" id="batch" data-ico="spark">交给 AI</button>
+    </div>
+  </section>
+  <article id="reader" aria-label="作品详情" tabindex="-1"></article>
+</main>
+<dialog id="dialog" aria-labelledby="modalTitle"><div id="modal"></div></dialog>
+<dialog id="zoom" aria-label="查看原图">
+  <div class="zoom-tools"><span id="zoomLabel"></span>
+    <button id="fit" data-ico="expand">原始大小</button>
+    <button data-ico="x" class="icon" aria-label="关闭原图" id="closeZoom"></button>
+  </div>
+  <div id="canvas"><img alt="本地原图"></div>
+  <button class="icon left" id="prev" data-ico="left" aria-label="上一张"></button>
+  <button class="icon right" id="next" data-ico="right" aria-label="下一张"></button>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<noscript>请在本机浏览器中启用 JavaScript。</noscript>
+</body>
+</html>

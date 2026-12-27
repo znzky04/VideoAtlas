@@ -1,0 +1,47 @@
+# Private by default. Explicitly add source paths here when they are reviewed.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/VERIFICATION.md
+!/给AI看.md
+!/package.json
+!/package-lock.json
+!/看收藏.cmd
+!/添加素材.cmd
+!/examples/
+!/assistant/
+!/docs/
+/docs/*
+!/docs/offline-demo.png
+/examples/*
+!/examples/示例 · 比较模型.srt
+!/examples/示例 · 玻璃布光.vtt
+/assistant/*
+!/assistant/actions.py
+!/assistant/asr_worker.py
+!/assistant/catalog.py
+!/assistant/common.py
+!/assistant/desktop.py
+!/assistant/online.py
+!/assistant/prepare.py
+!/assistant/public_page.cjs
+!/assistant/public_sample.py
+!/assistant/sample_public.cjs
+!/assistant/search.py
+!/assistant/server.py
+!/assistant/subtitles.py
+!/assistant/watch.py
+!/assistant/web/
+!/assistant/tests/
+/assistant/web/*
+!/assistant/web/index.html
+!/assistant/web/app.js
+!/assistant/web/style.css
+!/assistant/web/mark.svg
+/assistant/tests/*
+!/assistant/tests/test_local.py
+!/assistant/tests/test_online.py
+!/assistant/tests/test_demo.py
+!/assistant/tests/browser.cjs
+!/assistant/tests/serve_demo.py

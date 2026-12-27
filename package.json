@@ -1,0 +1,14 @@
+{
+  "name": "videoatlas-local",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Optional public page reader and offline browser checks for VideoAtlas",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "browser:install": "playwright-core install chromium --only-shell",
+    "test:browser": "node assistant/tests/browser.cjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  }
+}
