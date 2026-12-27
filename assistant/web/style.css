@@ -173,6 +173,9 @@ h1.clamp{cursor:pointer}
 .saved{padding:13px 0;border-bottom:1px solid var(--line)}
 .saved>div:first-child{font-weight:600}
 .saved>div:nth-child(2){font-size:12px;color:var(--muted);margin-bottom:8px}
+.saved h3{font-size:15px;margin:16px 0 4px}
+.saved .note-frame{display:inline;color:var(--blue);font-weight:600;font-variant-numeric:tabular-nums;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere;max-width:100%;white-space:normal}
+.saved .note-frame:hover{background:var(--soft)}
 
 .empty{display:flex;align-items:center;text-align:center;flex-direction:column;padding:54px 22px;color:#748096;gap:9px}
 .empty>svg{width:34px;height:34px;stroke-width:1.5;margin-bottom:8px;color:#8197cf}
@@ -247,6 +250,17 @@ video.player{background:#101a2e}
 #dyStatus:not(:empty){margin:10px 0 14px;overflow-wrap:anywhere}
 #dyStatus.success{color:#046957}
 .dy-import{margin-bottom:14px}
+.dy-official .action-row{align-items:center;justify-content:space-between}
+.dy-official .primary{min-height:40px}
+.dy-official .action-row .primary{flex:1}
+.dy-qr{margin-top:14px;text-align:center}
+.dy-qr img{width:min(212px,90%);height:auto;image-rendering:pixelated}
+.dy-qr a{margin-left:5px}
+#dySetup code{display:block;background:var(--soft);padding:10px;border-radius:8px;overflow-wrap:anywhere;font-size:12px}
+.dy-official .small-note a{color:var(--blue)}
+#modal .dy-help summary{margin:10px 0}
+#modal #dyStatus:empty{display:none}
+#modal #dyStatus{line-height:1.6}
 .dy-import .primary{flex:auto;white-space:normal}
 #modal #dyNetwork{color:#885500;background:#fff8ec;padding:8px 10px;border-radius:8px}
 #dyFileName{overflow-wrap:anywhere;line-height:1.5}

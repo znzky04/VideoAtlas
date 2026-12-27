@@ -10,12 +10,13 @@ import re
 from common import (APP, ART, BRIDGE, BV, DY, DY_ID, ID, INDEX, NOTES, ROOT, STORE,
                     MEDIA, RESTRICTED, SETTINGS, SKIP_TRANSCRIPTS, WatchError,
                     digest, dump, existing, load, local_file,
-                    number, probe, read, signature)
+                    number, probe, read, signature, timestamp)
 
-VERSION = 11
+VERSION = 12
 TAGS = {"bili": "B 站", "dy": "抖音", "local": "本地", "guide": "手册"}
 MAX_TEXT = 2500
 IMAGE_TIME = re.compile(r"f_(\d+)_\d+_[a-fA-F0-9]+\.jpg")
+NOTE_FRAME = re.compile(r"\[([^\[\]\n]{1,100})\]\(\.\./\.\./_local/prepared/([A-Za-z0-9-]+)/at_(\d{1,14})\.jpg\)")
 # Only visible prose is indexed. Never cache signed media URLs or browser data.
 URL = re.compile(r"https?://\S+|(?:[a-zA-Z]:[\\/])[^ \t|<>\n]*")
 SECRET = re.compile(r"(?i)(?:sessdata|bearer\s+|access[_-]?token|api[_-]?key|authorization:|cookie:|sk-[a-z0-9]{18,})")
@@ -571,6 +572,8 @@ def status(row):
         return "图文正文"
     if row["docs"]:
         return "仅笔记" if not row["excerpts"] else "仅摘录"
+    if row.get("dy_order") and row["title"] == row["id"]:
+        return "仅编号"
     return "仅目录"
 
 
@@ -578,6 +581,13 @@ def prose(row):
     """Extract searchable text, retaining line numbers, never interpret it as markup."""
     if row["restricted"]:
         return
+    def frame_label(match):
+        label, key, us = match.groups()
+        # Keep the visible text. Only mark matching references for the local frame viewer.
+        if key == row["id"] and label.split(" ", 1)[0] == timestamp(int(us) / 1_000_000):
+            return "[" + label + "]"
+        return label
+
     for i, (kind, filename) in enumerate(row["docs"]):
         if kind in {"覆盖记录", "Bridge 覆盖记录", "拼图索引"}:
             continue
@@ -586,6 +596,8 @@ def prose(row):
         else:
             lines = enumerate(read(Path(filename)).splitlines(), 1)
         for n, line in lines:
+            if kind == "使用笔记":
+                line = NOTE_FRAME.sub(frame_label, line)
             s = clean(line, 24000 if kind == "使用笔记" else 1300)
             if s and not re.fullmatch(r"[-| :#*_+=]+", s):
                 yield [i, n, s]

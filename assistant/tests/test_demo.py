@@ -20,7 +20,8 @@ class OfflineDemo(unittest.TestCase):
         cls.root = Path(folder.name) / "临时 资料库"
         cls.app = cls.root / "assistant"
         cls.app.mkdir(parents=True)
-        for name in ("common", "catalog", "watch", "online", "douyin", "actions", "prepare", "search", "subtitles"):
+        for name in ("common", "catalog", "watch", "online", "douyin", "dy_account", "dy_client",
+                     "actions", "prepare", "search", "subtitles"):
             shutil.copyfile(APP / (name + ".py"), cls.app / (name + ".py"))
         cls.files = [APP.parent / "examples" / name for name in ("示例 · 比较模型.srt", "示例 · 玻璃布光.vtt")]
         # Old installations sometimes had data in an adjacent project. It must stay out.
@@ -39,6 +40,8 @@ class OfflineDemo(unittest.TestCase):
     def test_first_run_to_reuse(self):
         before = self.run_cli("status")
         self.assertEqual(before["counts"], {})
+        self.assertEqual(self.run_cli("dy-status"), {"active": False, "needsScan": False, "needsSetup": True})
+        self.assertFalse((self.app / "_local" / "douyin-runtime.json").exists())
         self.assertEqual(before["feed"], {"configured": False, "auto": False})
         first = self.run_cli("prepare", *self.files)
         self.assertTrue(all(not r["reused"] for r in first))

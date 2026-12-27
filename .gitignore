@@ -14,6 +14,11 @@
 !/docs/
 /docs/*
 !/docs/offline-demo.png
+!/docs/guide.md
+!/docs/scenarios.md
+!/docs/douyin.md
+!/docs/ai-handoff.png
+!/docs/collections.png
 /examples/*
 !/examples/示例 · 比较模型.srt
 !/examples/示例 · 玻璃布光.vtt
@@ -24,6 +29,8 @@
 !/assistant/common.py
 !/assistant/desktop.py
 !/assistant/douyin.py
+!/assistant/dy_account.py
+!/assistant/dy_client.py
 !/assistant/online.py
 !/assistant/prepare.py
 !/assistant/public_page.cjs
@@ -45,5 +52,7 @@
 !/assistant/tests/test_online.py
 !/assistant/tests/test_demo.py
 !/assistant/tests/test_douyin.py
+!/assistant/tests/test_dy_account.py
+!/assistant/tests/test_dy_setup.py
 !/assistant/tests/browser.cjs
 !/assistant/tests/serve_demo.py

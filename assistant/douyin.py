@@ -1,4 +1,4 @@
-"""Manual, additive Douyin favorites. Only consume the list explicitly supplied by the user."""
+"""Additive Douyin favorites. Account access and offline imports are separate actions."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -199,7 +199,19 @@ def state():
     data = c.load(location(), {})
     try:
         entries, batches = data["entries"], data["batches"]
-        if not isinstance(entries, dict) or not 1 <= len(entries) <= MAX_SAVED or not isinstance(batches, dict):
+        if not isinstance(entries, dict) or len(entries) > MAX_SAVED or not isinstance(batches, dict):
+            raise ValueError
+        if not entries and (data.get("channel") != "account" or data.get("inspected") != 0):
+            raise ValueError
+        if data.get("channel", "file") not in ("file", "account") or not isinstance(data.get("coverage", ""), str):
+            raise ValueError
+        if type(data.get("through", 0)) is not int or not 0 <= data.get("through", 0) < 2**63:
+            raise ValueError
+        if "binding" in data and not re.fullmatch("[0-9a-f]{64}", data["binding"]):
+            raise ValueError
+        resume = data.get("resume")
+        if resume is not None and (not isinstance(resume, list) or len(resume) != 3 or
+                any(type(n) is not int for n in resume) or not 0 < resume[0] < resume[1] < resume[2] < 2**63):
             raise ValueError
         for k, v in entries.items():
             if (not c.DY_ID.fullmatch(k) or not isinstance(v, dict) or v["kind"] not in ("video", "note")
@@ -222,6 +234,7 @@ def state():
 
 def summary(feed):
     return dict(configured=bool(feed), auto=False, checked=feed.get("checked", ""),
+                channel=feed.get("channel", "file"), coverage=feed.get("coverage", ""),
                 inspected=feed.get("inspected", 0), added=feed.get("added", 0),
                 updates=len(feed.get("updates", [])), lastChange=feed.get("lastChange", ""))
 
@@ -230,7 +243,7 @@ def attach(rows):
     feed = state()
     latest = {k: i for i, k in enumerate(feed.get("updates", []), 1)}
     for i, (k, item) in enumerate(feed.get("entries", {}).items(), 1):
-        row = rows.setdefault(k, record(k, item["title"], "dy", "抖音清单", kind=item["kind"]))
+        row = rows.setdefault(k, record(k, item["title"], "dy", "抖音收藏", kind=item["kind"]))
         if not row["restricted"]:
             if row["title"] == k and item["title"]:
                 row["title"] = clean(item["title"], 200) or k
@@ -246,44 +259,79 @@ def attach(rows):
 def sync(text, *, resolve_shares=False):
     """Only mark previously unknown favorites. Absence from a partial list never deletes anything."""
     from actions import writer
-    from catalog import snapshot
     batch = parse(expand_shares(text) if resolve_shares else text)
     with writer():
+        return _merge(batch, state(), online=resolve_shares)
+
+
+def sync_account(*, confirm=False):
+    """One explicit user request, serialized with CLI and viewer writes. No background work."""
+    import dy_client
+    import dy_account
+    from actions import writer
+    with writer(timeout=1):
         old = state()
-        current = snapshot()
-        rows = current["rows"]
-        known = old.get("entries", {})
-        added = [k for k in batch if k not in known and rows.get(k, {}).get("group") not in ("收藏", "历史")]
-        entries = {}
-        for key, item in batch.items():
-            prior = known.get(key, {})
-            entries[key] = dict(title=item["title"] or prior.get("title", ""),
-                                author=item["author"] or prior.get("author", ""),
-                                kind="note" if "note" in (item["kind"], prior.get("kind")) else "video")
-        entries = {**entries, **{k: v for k, v in known.items() if k not in batch}}
-        now = datetime.now().isoformat(timespec="microseconds")
-        batches = dict(old.get("batches", {}))
-        if added:
-            batches[now] = added
-        # If a previous run stopped between the two atomic writes, retry the index build too.
-        changed = (entries != known or list(entries) != list(known) or
-                   current["info"].get("dy_revision") != old.get("revision"))
-        data = dict(entries=entries, batches=batches, checked=now, inspected=len(batch), added=len(added),
-                    revision=now if changed else old["revision"])
-        raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(entries) > MAX_SAVED or len(raw) > c.MAX_FILE:
-            raise WatchError("已达到抖音本机清单上限，保留原记录。")
-        c.guard(len(raw) + 10_000_000)
-        previous = location().read_bytes() if old else None
-        c.atomic(location(), raw)
+        auth = dy_client.login(confirm, identify=True)
+        if auth["status"] == "pending":
+            return auth
+        if old.get("binding") and old["binding"] != auth.get("binding"):
+            raise WatchError("这次扫码的账号与上次不同。请先退出授权，再用原账号扫码。未合并收藏。")
         try:
-            if changed:
-                snapshot(True)
-        except BaseException:
-            if previous is None:
-                location().unlink(missing_ok=True)
-            else:
-                c.atomic(location(), previous)
+            batch, metadata = dy_account.read_recent(old)
+        except dy_client.LoginRequired:
+            fresh = dy_client.login(identify=True, renew=True)
+            if fresh["status"] == "pending":
+                return fresh
             raise
-        result = summary(state())
-    return dict(result, changed=changed, ids=added[:20], source="dy", online=resolve_shares)
+        metadata["binding"] = auth["binding"]
+        return _merge(batch, old, online=True, account=metadata)
+
+
+def _merge(batch, old, *, online, account=None):
+    from catalog import snapshot
+    current = snapshot()
+    rows = current["rows"]
+    known = old.get("entries", {})
+    added = [k for k in batch if k not in known and rows.get(k, {}).get("group") not in ("收藏", "历史")]
+    entries = {}
+    for key, item in batch.items():
+        prior = known.get(key, {})
+        entries[key] = dict(title=item["title"] or prior.get("title", ""),
+                            author=item["author"] or prior.get("author", ""),
+                            kind="note" if "note" in (item["kind"], prior.get("kind")) else "video")
+    entries = {**entries, **{k: v for k, v in known.items() if k not in batch}}
+    now = datetime.now().isoformat(timespec="microseconds")
+    batches = dict(old.get("batches", {}))
+    if added:
+        batches[now] = added
+    # If a previous run stopped between the two atomic writes, retry the index build too.
+    changed = (not old or entries != known or list(entries) != list(known) or
+               current["info"].get("dy_revision") != old.get("revision"))
+    data = dict(entries=entries, batches=batches, checked=now, inspected=len(batch), added=len(added),
+                through=old.get("through", 0), channel="file", coverage="",
+                revision=now if changed else old["revision"])
+    if account is not None:
+        data.update(channel="account", through=account["through"], coverage=account["coverage"],
+                    binding=account["binding"])
+    elif old.get("binding"):
+        data["binding"] = old["binding"]
+    resume = (account if account is not None else old).get("resume")
+    if resume:
+        data["resume"] = resume
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(entries) > MAX_SAVED or len(raw) > c.MAX_FILE:
+        raise WatchError("已达到抖音本机清单上限，保留原记录。")
+    c.guard(len(raw) + 10_000_000)
+    previous = location().read_bytes() if old else None
+    c.atomic(location(), raw)
+    try:
+        if changed:
+            snapshot(True)
+    except BaseException:
+        if previous is None:
+            location().unlink(missing_ok=True)
+        else:
+            c.atomic(location(), previous)
+        raise
+    result = summary(state())
+    return dict(result, changed=changed, ids=added[:20], source="dy", online=online)

@@ -22,12 +22,22 @@ def cli():
         return sub
     add("status", "查看本机资料范围")
     add("refresh", "重读旧目录和本地笔记")
-    s = add("sync", "手动更新一次 B 站公开夹或导入抖音清单")
+    s = add("sync", "手动更新一次 B 站公开夹、抖音授权收藏或本机清单")
     s.add_argument("--source", choices=["bili", "dy"], default="bili")
+    s.add_argument("--account", action="store_true", help="使用抖音官方授权检查最近收藏")
+    s.add_argument("--confirm", action="store_true", help="本人在手机上确认扫码后继续原请求")
     s.add_argument("link", nargs="?", default="", help="B 站公开夹链接，或抖音作品链接 / 编号")
     s.add_argument("--file", help="抖音 TXT 或 JSON 清单路径，- 表示从标准输入读取")
     s.add_argument("--resolve-shares", action="store_true", help="手动联网展开本次粘贴的抖音作品短链")
     s.add_argument("--full", action="store_true", help="重新展开整夹，保留历史")
+    setup = add("dy-setup", "为抖音扫码准备可选的官方客户端，不登录或读取收藏")
+    setup.add_argument("--distro", required=True, help="已安装的 WSL 2 发行版名称")
+    setup.add_argument("--archive", help="已有的官方 Linux x64 压缩包，省略时首次从官方来源下载")
+    login = add("dy-login", "仅发起抖音官方扫码，不更新收藏")
+    login.add_argument("--confirm", action="store_true", help="本人确认后完成扫码")
+    add("dy-status", "检查抖音本机授权，不读取收藏")
+    add("dy-logout", "本人要求时退出本机抖音授权，保留待看与笔记")
+    add("dy-text", "按需读取一条抖音作品的官方解析文字").add_argument("item")
     s = add("updates", "离线查看最近一批或指定日期以来发现的收藏")
     s.add_argument("--source", choices=["bili", "dy"], default="bili")
     s.add_argument("--since", default="", help="按本机首次发现日期，例如 2026-12-27")
@@ -89,7 +99,37 @@ def status_line(i):
     return ("旧快照 · B 站 " + str(i["favorites"].get("bili", 0)) + " 条 · " + i["bili_date"]
             + "    抖音 " + str(i["favorites"].get("dy", 0)) + " 条 · " + i["dy_date"]
             + f"\n可查本地素材 {i['available']} 条，含历史库。待看 {i['queued']} 条，"
-              f"有使用笔记 {i['notes']} 条。\n未登录账号。公开收藏夹仅手动更新。")
+              f"有使用笔记 {i['notes']} 条。\n只读本机记录。线上收藏仅手动更新。")
+
+
+def report_account(out, as_json):
+    if out.get("status") == "pending":
+        if out.get("image"):
+            from pathlib import Path
+            import os
+            from dy_client import qr_bytes
+            qr_bytes(Path(out["image"]))
+            try:
+                os.startfile(out["image"])
+            except (OSError, AttributeError):
+                pass  # The caller can still show the private local image.
+        if not as_json:
+            print("抖音客户端会请求该版本的默认权限。请本人扫码，核对权限后确认。有效至 " + out["expires"])
+            if out.get("image"):
+                print(out["image"])
+            print("确认后继续原命令并加 --confirm。尚未更新收藏。")
+    elif not as_json:
+        if "added" in out:
+            print(f"抖音本次核对 {out['inspected']} 项，新发现 {out['added']} 项。{out['coverage']}")
+        elif out.get("needsSetup"):
+            print("尚未设置抖音账号工具，见 docs/douyin.md。可以直接导入本机清单。")
+        elif "active" in out:
+            print("已授权" if out["active"] else "需要扫码" if out["needsScan"] else "下次请求时尝试续期")
+        else:
+            print("已退出本机抖音授权。" if out.get("status") == "signed-out" else "已确认抖音授权，未更新收藏。")
+    if as_json:
+        emit(out)
+    return 0
 
 
 def process(items, notify=print, **options):
@@ -141,14 +181,44 @@ def run(args):
                 print(f"公开夹「{public['name']}」可查 {public['visible']} / 页面显示 {public['total']} 项，"
                       f"最近一批新增 {public['updates']} 项，检查于 {public['checked']}。")
             if dy["configured"]:
-                print(f"抖音清单上次导入于 {dy['checked']}，当次新增 {dy['added']} 项。未检查线上收藏。")
+                what = "授权收藏核对" if dy.get("channel") == "account" else "本机清单导入"
+                print(f"抖音上次{what}于 {dy['checked']}，当次新增 {dy['added']} 项。{dy.get('coverage', '')}")
                 if dy["lastChange"]:
                     print(f"最近有新增的一批发现于 {dy['lastChange']}，共 {dy['updates']} 项。")
+    elif cmd == "dy-setup":
+        import dy_client
+        with writer(timeout=1):
+            result = dy_client.setup(args.distro, args.archive)
+        emit(result) if args.json else print("抖音官方客户端已就绪。未登录或读取收藏。请打开「收藏更新 → 抖音收藏」。")
+    elif cmd in ("dy-login", "dy-status", "dy-logout"):
+        import dy_client
+        with writer(timeout=1):
+            if cmd == "dy-login":
+                result = dy_client.login(args.confirm)
+            elif cmd == "dy-status" and not dy_client.configured():
+                result = dict(active=False, needsScan=False, needsSetup=True)
+            else:
+                result = dy_client.logout() if cmd == "dy-logout" else dy_client.status()
+            return report_account(result, args.json)
+    elif cmd == "dy-text":
+        import dy_account
+        with writer(timeout=1):
+            result = dy_account.text(args.item)
+        if args.json:
+            emit(result)
+        else:
+            print(result["id"], "· 抖音官方解析文字，未核对全片画面或时间轴。")
+            print(result["text"])
     elif cmd == "sync":
+        if args.account or args.confirm:
+            if args.source != "dy" or not args.account or args.file is not None or args.link or args.full or args.resolve_shares:
+                raise WatchError("账号核对仅用 sync --source dy --account。手机确认后可加 --confirm。")
+            import douyin
+            return report_account(douyin.sync_account(confirm=args.confirm), args.json)
         if args.source == "dy":
             import douyin
             if args.full or args.link and args.file is not None:
-                raise WatchError("抖音仅支持增量清单，请只传作品链接或 --file 文件。")
+                raise WatchError("导入抖音清单请只传作品链接或 --file 文件。查询授权收藏请单独使用 --account。")
             if args.resolve_shares and not (args.link or args.file == "-"):
                 raise WatchError("仅能联网展开本次粘贴的短链。请提供作品链接或通过 --file - 读入分享文字。")
             if args.file == "-":

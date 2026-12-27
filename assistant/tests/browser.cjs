@@ -36,15 +36,24 @@ async function test(){
     const ctx=await browser.newContext({locale:"zh-CN",reducedMotion:"reduce",viewport:{width:1344,height:845}});
     const page=await ctx.newPage();
     page.setDefaultTimeout(9000);
-    const errors=[],calls=[],manual=[],resolveRequests=[];
+    const errors=[],calls=[],manual=[],resolveRequests=[],accountRequests=[];
+    let readyForAccount=false;
     await page.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{
       writeText:async text=>{window.copiedRequest=text;}
     }}));
     page.on("pageerror",e=>errors.push(e.message));
     page.on("console",msg=>{if(msg.type()==="error")errors.push(msg.text());});
-    await page.route("**/*",route=>{
+    await page.route("**/*",async route=>{
       const url=new URL(route.request().url());
       if(url.origin!==base){errors.push("unexpected network request");return route.abort();}
+      if(url.pathname==="/api/info" && !readyForAccount){
+        const response=await route.fetch();
+        const json=await response.json();
+        json.douyin.clientConfigured=false;
+        return route.fulfill({response,json});
+      }
+      if(["/api/sync-dy-account","/api/logout-dy"].includes(url.pathname))
+        accountRequests.push([url.pathname,route.request().postDataJSON()]);
       if(url.pathname==="/api/sync-dy"){
         manual.push(route.request().postDataJSON().manual);
         resolveRequests.push(route.request().postDataJSON().resolveShares);
@@ -79,11 +88,15 @@ async function test(){
     await page.waitForFunction(()=>document.querySelector("#toast").hidden);
     await snap("offline-demo");
     await click(".reader-actions .primary");
+    await click('[data-mode="apply"]');
+    await loc('[aria-label="具体要求"]').fill("给我一张只换模型的对照实验表，写清固定项和比较项。");
     await click("#attach");
-    await page.waitForFunction(()=>document.querySelector(".prompt")?.value.includes("2608"));
+    await page.waitForFunction(()=>["2608","只换模型"].every(t=>document.querySelector(".prompt")?.value.includes(t)));
     assert.match(await loc(".prompt").inputValue(),/导入字幕摘录/);
     assert(!(await loc(".prompt").inputValue()).includes(__dirname));
-    await page.keyboard.press("Escape");
+    await page.mouse.move(10,10);await snap("ai-handoff");
+    await click("#modal > .primary");
+    await page.waitForFunction(()=>!document.querySelector("#dialog").open && window.copiedRequest?.includes("2608"));
     await search("柔光","玻璃布光");
     await wait('.sentence[data-start="4"]');
     await loc(".tabs button").filter({hasText:"使用笔记"}).click();
@@ -93,6 +106,18 @@ async function test(){
     await click("#refresh");
     await page.waitForFunction(()=>document.querySelector("#job").hidden && !document.querySelector("#refresh").disabled);
     await search("白卡距离","玻璃布光");
+    // Keep a selection while switching topics. Only the two subtitle excerpts go to chat.
+    await click("#multi");await click(".result");
+    await loc("#query").fill("固定种子");await loc("#query").press("Enter");
+    await loc(".result").filter({hasText:"比较模型"}).click();
+    assert.match(await loc("#chosen").innerText(),/已选 2 条/);
+    await click("#batch");
+    await wait('[data-mode="compare"].active');
+    await click('[data-mode="draw"]');await click("#attach");
+    await page.waitForFunction(()=>["2608","右边用白卡补光","提示词"].every(t=>document.querySelector(".prompt")?.value.includes(t)));
+    const excerpt=await loc(".prompt").inputValue();
+    assert(!excerpt.includes("记录白卡距离") && !excerpt.includes(__dirname));
+    await page.keyboard.press("Escape");await click("#multi");
     await page.clock.fastForward(30*60*1000);
     await click("#feed");await wait(".feed-field");
     assert.match(await loc("#modal").innerText(),/仅手动更新/);
@@ -120,7 +145,10 @@ async function test(){
     await click("#feed");await click('[data-feed-site="dy"]');
     await wait("#dyInput");
     assert(await loc("#dyUpdate").isDisabled());
-    assert.match(await loc("#modal").innerText(),/仅手动导入/);
+    assert.equal(await loc("#dyAccount").count(),0);
+    await click("#dySetup > summary");
+    assert.match(await loc("#modal").innerText(),/dy-setup --distro/);
+    await fit();await click("#dySetup > summary");
     const video="1000000000000000001",note="1000000000000000002";
     await loc("#dyInput").evaluate((input,{video,note})=>{
       const data=new DataTransfer();
@@ -169,6 +197,53 @@ async function test(){
     await page.waitForFunction(()=>document.querySelector("#dyStatus")?.textContent.includes("本次新增 1 项"));
     assert.equal(await loc('[data-scope="dy-favorites"] b').innerText(),"3");
     assert.equal(await loc('[data-scope="dy-updates"] b').innerText(),"1");
+    assert.deepEqual(accountRequests,[]);
+    await page.keyboard.press("Escape");
+    readyForAccount=true;
+    await click("#feed");await wait("#dyAccount");
+    assert(!(await loc("#dyInput").isVisible()));
+    assert.match(await loc("#modal").innerText(),/默认权限/);
+    await page.clock.fastForward(60*60*1000);
+    assert.deepEqual(accountRequests,[]);
+    await click("#dyAccount");await wait("#dyConfirm");
+    await loc(".dy-qr img").evaluate(img=>img.decode());
+    assert.equal(await loc(".dy-qr img").evaluate(img=>img.naturalWidth),1);
+    await page.clock.fastForward(60*60*1000);
+    assert.equal(accountRequests.length,1);
+    for(const width of [320,390,768,1344]){
+      await page.setViewportSize({width,height:845});await fit();
+    }
+    await click("#dyConfirm");
+    await page.waitForFunction(()=>document.querySelector("#dyStatus")?.textContent.includes("本次新增 1 项"),null,{timeout:20000});
+    assert.equal(await loc(".dy-qr img").count(),0);
+    assert.equal(await loc('[data-scope="dy-favorites"] b').innerText(),"4");
+    await page.waitForFunction(()=>document.querySelector("#toast").hidden);
+    await page.mouse.move(10,10);await snap("collections");
+    await click("#dyAccount");
+    await page.waitForFunction(()=>document.querySelector("#dyStatus")?.textContent.includes("本次新增 0 项"));
+    await page.clock.fastForward(60*60*1000);
+    assert.equal(await loc('[data-scope="dy-updates"] b').innerText(),"1");
+    page.once("dialog",d=>d.dismiss());await click("#dyLogout");
+    assert.equal(accountRequests.length,3);
+    page.once("dialog",d=>d.accept());await click("#dyLogout");
+    await page.waitForFunction(()=>document.querySelector("#dyStatus")?.textContent.includes("已退出本机"));
+    assert.equal(await loc('[data-scope="dy-favorites"] b').innerText(),"4");
+    await click('[data-scope="dy-updates"]');
+    const accountId="1000000000000000004";
+    await page.waitForFunction(key=>document.querySelector(".ident")?.textContent===key,accountId);
+    await loc(".tabs button").filter({hasText:"使用笔记"}).click();
+    const target="../../_local/prepared/"+accountId+"/at_4000000.jpg";
+    await loc("#noteText").fill("## 示例复核\n[00:04 画面]("+target+") · [00:09 缺帧] · [00:05 错配]("+target+") <b>纯文字</b>");
+    await click(".note-bar .primary");await wait(".saved .note-frame");
+    assert.equal(await loc(".saved .note-frame").count(),1);
+    assert.equal(await loc(".saved a,.saved b").count(),0);
+    assert(!(await loc(".saved").innerText()).includes("_local"));
+    await click(".saved .note-frame");await wait("#zoom img");
+    await loc("#zoom img").evaluate(img=>img.decode());
+    assert.equal(await loc("#zoom img").evaluate(img=>img.naturalWidth),320);
+    assert.equal(await loc("#zoom img").getAttribute("src"),"/asset/frame/"+accountId+"/0");
+    await page.keyboard.press("Escape");
+    await click("#feed");await wait("#dyAccount");
     await click('[data-feed-site="bili"]');
     assert.equal(await loc('[data-scope="updates"] b').innerText(),"1");
     await page.keyboard.press("Escape");
@@ -183,16 +258,39 @@ async function test(){
       await click("#feed");await wait("#feedPrompt");await fit();
       await click('[data-feed-site="dy"]');await wait("#dyPrompt");await fit();
       if(width===390)await snap("douyin-phone");
+      await click("#dyManual > summary");
       await loc("#dyInput").fill("https://v.douyin.com/ExampleCode/");
       await wait("#dyNetwork");await fit();
       if(width===320)await snap("douyin-short");
       await page.keyboard.press("Escape");
     }
     assert.deepEqual(calls,["/api/sync","/api/sync"]);
+    // Searching is explicit and transient. Queue just the selected result, never a whole page.
+    await page.setViewportSize({width:1344,height:845});
+    await click("#webSearch");await loc("#keywords").fill("玻璃杯布光");
+    await page.clock.fastForward(10*60*1000);
+    assert.equal(calls.length,2);
+    await click(".online-form button");await wait(".online-result");
+    assert.equal(await loc(".online-result").count(),2);
+    assert.equal(await loc(".online-result button").filter({hasText:"加入待看"}).count(),2);
+    const side=loc(".online-result").filter({hasText:"侧光"});
+    assert.match(await side.locator("a").getAttribute("href"),/douyin\.com\/video\/1000000000000000005$/);
+    await side.locator("button").click();
+    await page.waitForFunction(()=>document.querySelector(".ident")?.textContent==="1000000000000000005");
+    await click('[data-view="queue"]');
+    await loc(".result").filter({hasText:"玻璃杯布光 · 侧光"}).waitFor();
+    assert.equal(await loc(".result").count(),1);
+    assert.deepEqual(calls,["/api/sync","/api/sync","/api/online"]);
     assert.deepEqual(manual,[true,true,true]);
     assert.deepEqual(resolveRequests,[false,false,true]);
+    assert.deepEqual(accountRequests,[
+      ["/api/sync-dy-account",{manual:true,confirmed:false}],
+      ["/api/sync-dy-account",{manual:true,confirmed:true}],
+      ["/api/sync-dy-account",{manual:true,confirmed:false}],
+      ["/api/logout-dy",{manual:true,confirmLogout:true}]
+    ]);
     assert.deepEqual(errors,[]);
-    console.log("Offline demo, timed cue, AI excerpt, note, refresh, simulated Bilibili sync, Douyin card paste, JSON, dedup, separate histories, manual AI handoff, idle and 10 widths passed.");
+    console.log("Offline demo, single/batch AI handoff, frame note, simulated cross-site search/queue, Bilibili and Douyin updates, card/JSON, QR, logout, deduplication, idle checks and 10 widths passed.");
   } finally {
     if(browser)await browser.close();
     if(base && child.exitCode==null){

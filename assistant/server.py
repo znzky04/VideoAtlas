@@ -1,4 +1,4 @@
-"""Loopback-only viewer. Only explicit public operations can reach fixed public sites."""
+"""Loopback-only viewer. Account access requires a dedicated manual action."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -29,7 +29,7 @@ from watch import process
 HOST = "127.0.0.1"
 PORT = 18562
 # Only reuse a viewer serving this installation, even when multiple copies are open.
-INSTANCE = {"app": "VideoAtlas", "version": 3, "library": hashlib.sha256(os.fsencode(APP)).hexdigest()[:20]}
+INSTANCE = {"app": "VideoAtlas", "version": 4, "library": hashlib.sha256(os.fsencode(APP)).hexdigest()[:20]}
 DEMO_FILES = (APP.parent / "examples" / "示例 · 比较模型.srt", APP.parent / "examples" / "示例 · 玻璃布光.vtt")
 
 
@@ -40,7 +40,7 @@ def has_demo():
 STATIC = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/mark.svg": "mark.svg"}
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
-CSP = ("default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; "
+CSP = ("default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
        "connect-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
@@ -140,7 +140,7 @@ class Viewer:
             return self.reload_job(action, obj)
         if action == "feed-request":
             return {"text": online.feed_request(obj.get("source", "bili"))}
-        if action in ("online", "sync", "sync-dy"):
+        if action in ("online", "sync", "sync-dy", "sync-dy-account", "logout-dy"):
             if self.job["running"] or not self.public_lock.acquire(blocking=False):
                 raise WatchError("另一个任务正在处理，请稍后再试。")
             try:
@@ -149,7 +149,22 @@ class Viewer:
                 # A stale page may still send scheduled requests. Require a fresh manual click.
                 if obj.get("manual") is not True or "due" in obj or "auto" in obj:
                     raise WatchError("请刷新本机页面后手动检查更新。")
-                if action == "sync-dy":
+                if action == "logout-dy":
+                    if set(obj) != {"manual", "confirmLogout"} or obj["confirmLogout"] is not True:
+                        raise WatchError("请先确认是否退出本机抖音授权。")
+                    import dy_client
+                    with writer(timeout=1):
+                        return dy_client.logout()
+                if action == "sync-dy-account":
+                    if set(obj) != {"manual", "confirmed"} or type(obj["confirmed"]) is not bool:
+                        raise WatchError("请手动检查抖音收藏。")
+                    result = douyin.sync_account(confirm=obj["confirmed"])
+                    if result.get("status") == "pending" and "image" in result:
+                        import base64
+                        from dy_client import qr_bytes
+                        image = qr_bytes(Path(result.pop("image")))
+                        result["qr"] = base64.b64encode(image).decode("ascii")
+                elif action == "sync-dy":
                     resolve = obj.get("resolveShares", False)
                     if ("text" not in obj or set(obj) - {"manual", "text", "resolveShares"}
                             or not isinstance(resolve, bool)):
@@ -342,6 +357,8 @@ class Handler(BaseHTTPRequestHandler):
                 dy = douyin.summary(douyin.state())
             except WatchError as exc:
                 dy = {"configured": False, "error": str(exc)}
+            import dy_client
+            dy["clientConfigured"] = dy_client.configured()
             self.reply(dict(lib.data["info"], inbox=len(inbox_files()), feed=feed, douyin=dy, demo=has_demo()))
         elif req == "/api/search":
             self.reply(lib.search(params.get("q", ""), params.get("source", "all"),

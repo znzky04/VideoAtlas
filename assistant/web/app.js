@@ -510,6 +510,26 @@ function renderTab(name) {
     body.append(el("p","muted",d.kind==="note"?"按图片顺序查看，点击可放大。":"这里展示现有材料。没有转写或可用画面时，不能据此断言视频的具体内容。"));
   }
 }
+function noteLine(id,text) {
+  if(text.startsWith("## ")) return el("h3","",text.slice(3));
+  const span=el("span");
+  let start=0;
+  // Resolve timestamps against this item's known frames only. Never open a URL from a note.
+  for(const match of text.matchAll(/\[(\d{2,6}:[0-5]\d(?:\.\d{1,3})?)( [^\[\]]{1,90})?\](?!\()/g)) {
+    const index=state.frames.findIndex(f=>f.kind==="frame" && f.t!=null && time(f.t,true)===match[1]);
+    if(index<0) continue;
+    const show=button(match[0].slice(1,-1),()=>{
+      if(state.id!==id) return;
+      chooseFrame(index);
+      openZoom();
+    },"note-frame");
+    show.title="查看这张原图";
+    span.append(text.slice(start,match.index),show);
+    start=match.index+match[0].length;
+  }
+  span.append(text.slice(start));
+  return span;
+}
 async function renderDoc(id,index,container,line=null,notes=false) {
   const token=String(index);container.dataset.index=token;
   const rows=await api("doc?"+new URLSearchParams({id,index}));
@@ -519,7 +539,7 @@ async function renderDoc(id,index,container,line=null,notes=false) {
   for(const [n,text] of rows) {
     const row=el("div",n===line?"match":"");
     if(!notes) row.append(el("small","",n));
-    row.append(el("span","",text));container.append(row);
+    row.append(notes?noteLine(id,text):el("span","",text));container.append(row);
     if(n===line) found=row;
   }
   if(!rows.length) container.append(el("p","muted","这份资料没有可显示的文字。"));
@@ -714,7 +734,7 @@ async function checkFeed(full=false, link="") {
 function feedHeader(site) {
   show("收藏更新");
   const tabs=el("div","tasks feed-sites");
-  for(const [key,title] of [["bili","B 站公开夹"],["dy","抖音清单"]]){
+  for(const [key,title] of [["bili","B 站公开夹"],["dy","抖音收藏"]]){
     const tab=button(title,()=>{if(key!==site)key==="dy"?dyDialog():feedDialog();},site===key?"active":"",key);
     tab.dataset.feedSite=key;tab.setAttribute("aria-pressed",String(key===site));tabs.append(tab);
   }
@@ -766,10 +786,69 @@ function dyDialog(message="") {
   feedHeader("dy");
   const when=stamp=>stamp.slice(0,19).replace("T"," ");
   const count=state.info.dy_favorites ?? state.info.favorites.dy ?? 0;
-  const summary=f.configured ? "上次导入 "+when(f.checked)+" · 当次新增 "+f.added+" 项"
-    : count ? "本机旧快照 "+(state.info.dy_date||"")+" · "+count+" 项":"还没有导入过抖音清单。";
+  const summary=f.configured ? (f.channel==="account"?"上次核对账号 ":"上次导入 ")+when(f.checked)+" · 当次新增 "+f.added+" 项"
+    : count ? "本机旧快照 "+(state.info.dy_date||"")+" · "+count+" 项":"还没有保存抖音收藏。";
   const status=el("p",f.error?"error":message?"success":"muted",f.error||message);
   status.id="dyStatus";status.setAttribute("role","status");
+  const official=el("div","dy-official"), qr=el("div","dy-qr");qr.hidden=true;
+  const account=button("更新抖音收藏",()=>requestAccount("check"),"primary","refresh");
+  const signOut=button("退出授权",()=>requestAccount("logout"),"text-btn");
+  const confirmed=button("我已在手机上确认",()=>requestAccount("confirm"),"primary","check");
+  account.id="dyAccount";signOut.id="dyLogout";confirmed.id="dyConfirm";
+  for(const b of [account,signOut,confirmed]){b.dataset.sync="1";b.disabled=checking;}
+  const actions=el("div","action-row");actions.append(account,signOut);
+  const explain=el("p","small-note","仅手动更新。扫码会申请抖音客户端的默认权限，请先核对手机提示。VideoAtlas 只查收藏和你指定的作品文字。");
+  const guide=link("抖音 CLI 使用说明","https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html");
+  explain.append(" ",guide);
+  if(f.clientConfigured) official.append(actions,qr,explain);
+  else {
+    const setup=el("details","dy-help");setup.id="dySetup";
+    setup.append(el("summary","","想用手机扫码更新？先设置官方客户端"),
+      el("p","muted","需要 Windows 和已有的 x86_64 WSL 2。在项目目录用 PowerShell 运行下方命令，把 Ubuntu 换成你的发行版名称。首次会从抖音官方下载约 10 MB。"),
+      el("code","","py -3.13 -B -X utf8 assistant/watch.py dy-setup --distro Ubuntu"),
+      el("p","muted","详见 docs/douyin.md。设置好后重新打开「收藏更新」即可。"),explain);
+    official.append(setup);
+  }
+  async function requestAccount(action) {
+    if(checking || stopped)return;
+    const logout=action==="logout";
+    if(logout && !window.confirm("退出这台电脑上的抖音工具授权？已保存的收藏和笔记会保留。"))return;
+    checking=true;
+    for(const b of $$("[data-sync]",modal))b.disabled=true;
+    input.disabled=pick.disabled=update.disabled=true;
+    status.className="muted";
+    status.textContent=logout?"正在退出本机授权…":action==="confirm"?"正在核对授权与最近收藏…":"正在连接抖音官方工具…";
+    try {
+      const r=logout?await api("logout-dy",{manual:true,confirmLogout:true}):
+        await api("sync-dy-account",{manual:true,confirmed:action==="confirm"});
+      if(r.status==="pending"){
+        if(!status.isConnected){toast("仍需扫码。请回到抖音收藏，点击更新继续。",5);return;}
+        if(r.qr){
+          const img=el("img");img.alt="抖音官方登录二维码";img.src="data:image/png;base64,"+r.qr;
+          const hint=el("p","small-note","请本人扫码并核对权限，不要分享二维码。临时授权由本机 Linux 客户端管理，关闭 WSL 后可能需要重扫。");
+          qr.replaceChildren(img,hint,confirmed);
+          qr.hidden=false;account.lastChild.textContent="重新查看扫码图";
+        }
+        status.textContent="请用手机抖音扫一扫，确认后点上方按钮。有效至 "+when(r.expires)+"。";
+        if(!qr.hidden)confirmed.focus();
+        return;
+      }
+      const result=logout?"已退出本机抖音授权，收藏和笔记已保留。":
+        "核对 "+r.inspected+" 项，本次新增 "+r.added+" 项。"+(r.coverage||"")+(!r.added && r.updates?"保留上次新增。":"");
+      if(!logout) {
+        await info();
+        if(r.changed && !drafts.size && !zoom.open && !state.multi && !$(".player"))await search(false,state.id);
+      }
+      if(status.isConnected)dyDialog(result);else toast(result,6);
+    } catch(e) {
+      if(status.isConnected){
+        qr.hidden=true;qr.replaceChildren();account.lastChild.textContent="更新抖音收藏";
+        error(e.message);
+      } else toast(e.message,6);
+    } finally {
+      pick.disabled=input.disabled=false;enableFeedActions();
+    }
+  }
   const input=el("textarea");input.id="dyInput";input.rows=3;input.spellcheck=false;
   input.placeholder="粘贴手机分享文字、完整作品链接或作品编号，每行一条";
   input.setAttribute("aria-label","抖音作品清单");
@@ -781,7 +860,7 @@ function dyDialog(message="") {
   network.id="dyNetwork";network.hidden=true;
   const hasShort=()=>!file.files.length && /https:\/\/v\.douyin\.com\//i.test(input.value);
   const error=msg=>{status.className="error";status.textContent=msg;};
-  const update=button("更新抖音收藏",async()=>{
+  const update=button("导入本机清单",async()=>{
     if(checking || stopped)return;
     checking=true;update.disabled=pick.disabled=input.disabled=true;
     const resolveShares=hasShort();
@@ -806,7 +885,7 @@ function dyDialog(message="") {
   function toggle(){
     const short=hasShort();
     network.hidden=!short;
-    update.lastChild.textContent=short?"联网展开短链并更新":"更新抖音收藏";
+    update.lastChild.textContent=short?"联网展开短链并更新":"导入本机清单";
     update.disabled=checking || !file.files.length && !input.value.trim();
   }
   input.addEventListener("dy-toggle",toggle);
@@ -830,10 +909,14 @@ function dyDialog(message="") {
   const help=el("details","dy-help");
   help.append(el("summary","","怎么批量添加？"),el("p","muted",
     "手机上打开单条作品，点分享，若有「复制链接」就粘贴整段文字。电脑上选中作品卡片复制粘贴，或点开作品按 Ctrl+L、Ctrl+C 复制地址栏。也可选 UTF-8 的 TXT 或 JSON 清单，单次最多 2000 条、8 MiB。"));
+  const manual=el("details","dy-help");manual.id="dyManual";
+  manual.open=!f.clientConfigured;
+  manual.append(el("summary","","已有链接或清单"),input,file,fileName,network,line,help);
   modal.append(feedChoices([["最近新增",f.updates||0,"dy-updates"],["本机收藏",count,"dy-favorites"]]),
-    el("p","muted",summary),el("p","small-note","仅手动导入，保留旧收藏。不会登录抖音或检查线上账号。"),
-    input,file,fileName,network,line,status,help);
+    el("p","muted",summary),official,status);
+  if(f.coverage && !message)modal.append(el("p","small-note",f.coverage));
   if(f.updates)modal.append(el("hr"),el("p","small-note","最近一批发现于 "+when(f.lastChange)+"，按本机已有资料整理。"),feedPrompt("dy",f.updates));
+  modal.append(el("hr"),manual);
 }
 function feedDialog(message="") {
   const f=state.info.feed;
@@ -935,7 +1018,7 @@ function guideDialog() {
   modal.append(el("hr"),el("h3","","本机收藏快照"),
     el("p","", "B 站 "+(d.favorites.bili||0)+" 条 · "+(d.bili_date||"未读取")),
     el("p","", "抖音 "+(d.favorites.dy||0)+" 条 · "+(d.dy_date||"未读取")),
-    el("p","muted","共有 "+d.available+" 条有本地素材。刷新只重读本机文件。指定的线上列表见「公开收藏」。"),
+    el("p","muted","共有 "+d.available+" 条有本地素材。刷新只重读本机文件。查看或手动更新 B 站和抖音收藏，请点「收藏更新」。"),
     el("p","small-note","上次重建 "+d.built.replace("T"," ")+" · 待看目录 "+d.inbox+" 项"),
     button("刷新本机索引",()=>runJob("refresh",{},state.id),"light","refresh"));
 }
