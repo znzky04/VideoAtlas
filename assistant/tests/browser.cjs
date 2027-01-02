@@ -5,7 +5,7 @@ const {spawn}=require("node:child_process");
 const {once}=require("node:events");
 const path=require("node:path");
 const fs=require("node:fs");
-const {browserInstall}=require("../public_page.cjs");
+const {browserInstall,folder}=require("../public_page.cjs");
 
 const output=path.resolve(__dirname,"../_local/browser-test");
 fs.mkdirSync(output,{recursive:true});
@@ -34,6 +34,26 @@ async function test(){
     const {chromium,executablePath}=browserInstall();
     browser=await chromium.launch({executablePath,headless:true,args:["--disable-background-networking","--no-first-run"]});
     const ctx=await browser.newContext({locale:"zh-CN",reducedMotion:"reduce",viewport:{width:1344,height:845}});
+    // Simulate a stalled list locally. A title and a hidden footer are not proof of completion.
+    const fixture=await ctx.newPage();
+    await fixture.route("**/*",route=>route.fulfill({contentType:"text/html; charset=utf-8",body:
+      '<div class="action-list-container"><a href="https://space.bilibili.com/678">作者</a>'+
+      '<span class="list-count">1/2</span><div class="action-list">'+
+      '<div class="action-list-item-wrap" data-key="BV1TestFeed0"><span class="title">到底了</span></div>'+
+      '<div id="footer" hidden>没有更多了</div></div></div>'}));
+    await fixture.goto(base+"/list/ml12345");
+    const config={owner:"678",fid:"12345",full:true};
+    assert.equal((await folder(fixture,config)).endSeen,false);
+    await fixture.locator("#footer").evaluate(el=>el.hidden=false);
+    assert.equal((await folder(fixture,config)).endSeen,true);
+    await fixture.locator(".action-list").evaluate(el=>{
+      Object.defineProperty(el,"scrollTop",{set(){
+        document.querySelector("a").href="https://space.bilibili.com/999";
+        el.insertAdjacentHTML("beforeend",'<div class="action-list-item-wrap" data-key="BV1TestFeed1">另一条</div>');
+      }});
+    });
+    assert.equal((await folder(fixture,config)).error,"identity");
+    await fixture.close();
     const page=await ctx.newPage();
     page.setDefaultTimeout(9000);
     const errors=[],calls=[],manual=[],resolveRequests=[],accountRequests=[];
@@ -95,6 +115,9 @@ async function test(){
     assert.match(await loc(".prompt").inputValue(),/导入字幕摘录/);
     assert(!(await loc(".prompt").inputValue()).includes(__dirname));
     await page.mouse.move(10,10);await snap("ai-handoff");
+    await page.setViewportSize({width:390,height:820});
+    await fit();await snap("ai-handoff-phone");
+    await page.setViewportSize({width:1344,height:845});
     await click("#modal > .primary");
     await page.waitForFunction(()=>!document.querySelector("#dialog").open && window.copiedRequest?.includes("2608"));
     await search("柔光","玻璃布光");
@@ -105,6 +128,18 @@ async function test(){
     await wait(".saved div");
     await click("#refresh");
     await page.waitForFunction(()=>document.querySelector("#job").hidden && !document.querySelector("#refresh").disabled);
+    await search("白卡距离","玻璃布光");
+    // The selected work also has a visual review. A subtitle hit must still open its own tab.
+    const withReview=async route=>{
+      const response=await route.fetch(), json=await response.json();
+      json.facts=[{time:0,frame:0,text:"模拟复核"}];
+      await route.fulfill({response,json});
+    };
+    await page.route("**/api/detail?*",withReview);
+    await search("2608","比较模型");
+    assert.equal(await loc(".tabs .active").innerText(),"时间轴");
+    assert.match(await loc(".sentence.active").innerText(),/2608/);
+    await page.unroute("**/api/detail?*",withReview);
     await search("白卡距离","玻璃布光");
     // Keep a selection while switching topics. Only the two subtitle excerpts go to chat.
     await click("#multi");await click(".result");
@@ -289,8 +324,23 @@ async function test(){
       ["/api/sync-dy-account",{manual:true,confirmed:false}],
       ["/api/logout-dy",{manual:true,confirmLogout:true}]
     ]);
+    // Import the queued link into favorites, then remove only its queue membership.
+    await click("#feed");await click('[data-feed-site="dy"]');
+    await click("#dyManual > summary");
+    await loc("#dyInput").fill("1000000000000000005");
+    await click("#dyUpdate");
+    await page.waitForFunction(()=>document.querySelector("#dyStatus")?.textContent.includes("本次新增 1 项"));
+    await click('[data-scope="dy-updates"]');
+    await wait(".result");
+    await loc(".pin").filter({hasText:"移出待看"}).click();
+    await loc(".pin").filter({hasText:"加入待看"}).waitFor();
+    assert.equal(await loc(".ident").innerText(),"1000000000000000005");
+    await loc(".tabs button").filter({hasText:"使用笔记"}).click();
+    await wait("#noteText");
+    assert.deepEqual(manual,[true,true,true,true]);
+    assert.deepEqual(resolveRequests,[false,false,true,false]);
     assert.deepEqual(errors,[]);
-    console.log("Offline demo, single/batch AI handoff, frame note, simulated cross-site search/queue, Bilibili and Douyin updates, card/JSON, QR, logout, deduplication, idle checks and 10 widths passed.");
+    console.log("Offline demo, focused AI handoff, transcript tabs, frame note, folder identity and footer, simulated updates, card/JSON, QR, logout, queue-to-favorite retention, idle checks and 10 widths passed.");
   } finally {
     if(browser)await browser.close();
     if(base && child.exitCode==null){

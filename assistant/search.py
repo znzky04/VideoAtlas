@@ -51,11 +51,29 @@ IMPORTANT = {TOKEN[k] for k in ("固定种子", "画风", "反推", "素材库",
                                 "openmaic", "lora", "incrementwrap", "工作流", "多图")}
 SHORTCUT = re.compile(r"(^|\s)(?:https?://)?(?:v\.douyin\.com|b23\.tv)/", re.I)
 STRIP = re.compile(r"[\W_]+", re.UNICODE)
+NUMBER = re.compile(r"(\d+(?:[.点]\d+)*)\s*(步|张|轮|秒|gb|mb|帧|分钟)?")
+DIMENSIONS = re.compile(r"(?<!\d)(?<!\d[.点])(\d+)\s*(?:[x×*]|乘以?)\s*(\d+)(?!\d|[.点]\d)")
 
 
 def norm(s):
     s = unicodedata.normalize("NFKC", s).casefold()
     return STRIP.sub("", re.sub(r"(?<=\d)\.(?=\d)", "点", s))
+
+
+def parameter_counts(text):
+    # Count before stripping separators so 20, 7 stays distinct from 207.
+    # A value with a unit also satisfies a bare number, but only once.
+    counts = Counter()
+    for value, unit in NUMBER.findall(unicodedata.normalize("NFKC", text).casefold()):
+        value = value.replace(".", "点")
+        counts[value] += 1
+        if unit:
+            counts[value + unit] += 1
+    return counts
+
+
+def dimension_pairs(text):
+    return set(DIMENSIONS.findall(unicodedata.normalize("NFKC", text).casefold()))
 
 
 def key_for(value):
@@ -82,6 +100,7 @@ def get_row(data, value):
 
 def split_words(q):
     raw = unicodedata.normalize("NFKC", q).casefold()
+    raw = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " ", raw)
     raw = re.sub(r"(?:固定|锁定|相同)\s*(?:的)?\s*(?:随机)?\s*(?:seed|种子)|(?:seed|种子)\s*(?:固定|不变)", "固定种子", raw)
     tokens = []
     for word in WORD.findall(NOISE.sub(" ", raw)):
@@ -235,12 +254,14 @@ class Library:
         required = set(groups).intersection(IMPORTANT)
         # Do not silently drop an unfamiliar product or parameter in a mixed-language query.
         required.update(g for g in groups if len(g)==1 and len(g[0])>=3 and re.search("[a-z]",g[0]))
-        numbers = [re.compile(r"(?<![0-9])"+re.escape(d)+r"(?![0-9])"+(unit or ""))
-                   for d, unit in re.findall(r"(\d+(?:点\d+)?)(步|张|轮|秒|gb|mb|帧|分钟)?", phrase)]
+        numbers = parameter_counts(q)
+        dimensions = dimension_pairs(q)
+        # A cheap substring check skips unrelated passages before parsing their values.
+        longest = max(numbers, key=len, default="")
         results = []
         for k, r in self.rows.items():
             hay = self.alltext[k]
-            if numbers and not all(p.search(hay) for p in numbers):
+            if numbers and not all(value in hay for value in numbers):
                 continue
             available = [g for g in groups if any(w in hay for w in g)]
             exact = phrase in hay
@@ -248,11 +269,15 @@ class Library:
                 continue
             candidates = []
             for kind, idx, text, folded in self.items[k]:
+                if longest and longest not in folded:
+                    continue
                 full = phrase in folded
                 matches = sum(any(w in folded for w in g) for g in available)
                 if not full and not matches:
                     continue
-                if numbers and not all(p.search(folded) for p in numbers):
+                if numbers and not numbers <= parameter_counts(text):
+                    continue
+                if dimensions and not dimensions <= dimension_pairs(text):
                     continue
                 score = ((13 if r["source"] == "guide" else 36) * full + 66 * matches / len(groups)
                          + BOOST.get(kind, 0) - min(len(text) / 240, 3))

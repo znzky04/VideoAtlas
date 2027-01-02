@@ -90,6 +90,40 @@ class KeysAndText(unittest.TestCase):
         result=lib.search("微蓝色玻璃")
         self.assertEqual(result["items"][0]["hit"]["kind"],"连续转写")
 
+    def test_parameter_boundaries(self):
+        cases = [
+            ("分辨率 1024×1024", ["1024", "1024 1024", "1024x1024", "1024 X 1024"], ["10241024", "024"]),
+            ("分辨率 1024 x 768", ["1024×768", "768", "1024*768", "768 1024"],
+             ["1024 1024", "1024×1024", "768×1024", "768 X 1024"]),
+            ("竖图 768 乘以 1024", ["768×1024", "768x1024"], ["1024×768"]),
+            ("宽为 1024，另一个例子是 768", ["1024 768"], ["1024×768"]),
+            ("步数 20，CFG 7", ["20 7", "步数 20 CFG 7"], ["207", "20 8"]),
+            ("步数 20，7 秒", ["20 7", "7秒"], ["207", "7帧"]),
+            ("显存 ６．５ ＧＢ，时长 1.5 秒", ["6.5GB", "显存6点5GB", "1.5秒"],
+             ["5GB", "5秒", "6", "5", "1.5分钟", "6.5MB"]),
+            ("ComfyUI v2.1.3 需要 5 GB", ["v2.1.3", "comfy 5GB"], ["v2.1", "v2.1.30", "3GB", "5GB 5"]),
+        ]
+        for text, matches, misses in cases:
+            row = cat.record(BV, "教学", "bili", "收藏")
+            row.update(segments=[[4, 6, text, False]], lines=[], usable=True)
+            lib = search.Library({"rows": {BV: row}})
+            for q in matches + misses:
+                with self.subTest(text=text, q=q):
+                    result = lib.search(q)
+                    self.assertEqual(result["total"], int(q in matches))
+                    if q in matches:
+                        self.assertEqual(result["items"][0]["hit"]["start"], 4)
+
+    def test_numbers_must_match_the_same_passage(self):
+        row = cat.record(BV, "教学", "bili", "收藏")
+        row.update(segments=[[0, 2, "显存 6.5GB", False], [10, 11, "显存 5 GB", False],
+                             [11, 12, "步数为 20", False], [55, 57, "CFG 7", False]],
+                   lines=[], usable=True)
+        lib = search.Library({"rows": {BV: row}})
+        self.assertEqual(lib.search("显存 5GB")["items"][0]["hit"]["start"], 10)
+        self.assertEqual(lib.search("5GB 20")["items"][0]["hit"]["start"], 10)
+        self.assertEqual(lib.search("20 7")["total"], 0)
+
 
 class LocalWorkflow(unittest.TestCase):
     @classmethod

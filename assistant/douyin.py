@@ -244,6 +244,8 @@ def attach(rows):
     latest = {k: i for i, k in enumerate(feed.get("updates", []), 1)}
     for i, (k, item) in enumerate(feed.get("entries", {}).items(), 1):
         row = rows.setdefault(k, record(k, item["title"], "dy", "抖音收藏", kind=item["kind"]))
+        if row["group"] == "新增" and row.get("queued"):
+            row["group"] = "抖音收藏"
         if not row["restricted"]:
             if row["title"] == k and item["title"]:
                 row["title"] = clean(item["title"], 200) or k

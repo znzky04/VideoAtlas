@@ -83,6 +83,22 @@ class Inputs(unittest.TestCase):
             with self.assertRaises(c.WatchError):
                 online.merge(CFG,prior(),batch,NOW,True,set())
 
+    def test_full_read_requires_a_reason_for_the_gap(self):
+        incomplete = dict(capture(A, B, total=12), rendered=2, skipped=0, endSeen=False)
+        for batch in (incomplete, dict(incomplete, rendered=12, skipped=1),
+                      dict(incomplete, endSeen="false")):
+            with self.subTest(batch=batch), self.assertRaises(c.WatchError):
+                online.merge(CFG, {}, batch, NOW, True, set())
+        for batch in (dict(incomplete, endSeen=True), dict(incomplete, rendered=12, skipped=10)):
+            full = online.merge(CFG, {}, batch, NOW, True, set())
+            self.assertEqual((full["current"], full["total"]), ([A, B], 12))
+        # A stable unreadable tail is normal, including when new readable cards arrive.
+        new = online.merge(CFG, full, capture(C, A, B, total=13), NOW, True, set())
+        self.assertEqual((new["updates"], new["previousMissing"]), ([C], 0))
+        for batch in (capture(C, A, B, total=14), capture(C, D, B, total=13)):
+            with self.assertRaises(c.WatchError):
+                online.merge(CFG, new, batch, NOW, True, set())
+
     def test_disappeared_stays_in_history_and_does_not_duplicate(self):
         old=prior()
         fewer=online.merge(CFG,old,capture(A,C,D),NOW,True,{C,D})
@@ -168,6 +184,41 @@ class PublicWorkflow(unittest.TestCase):
             online.sync(full=True)
         self.assertEqual((online.feed_file().read_bytes(),c.INDEX.read_bytes()),before)
 
+    def test_unfinished_scroll_cannot_replace_a_known_tail(self):
+        before = online.feed_file().read_bytes(), c.INDEX.read_bytes()
+        for keys in ((E,A,B,C), (F,E,A,B,C)):
+            raw = dict(capture(*keys, total=len(keys)+1), rendered=len(keys), skipped=0, endSeen=False)
+            with self.subTest(keys=keys), patch.object(online, "read_public", return_value=raw) as fetch:
+                with self.assertRaises(c.WatchError):
+                    online.sync(full=True)
+                fetch.assert_called_once()
+                self.assertEqual((online.feed_file().read_bytes(), c.INDEX.read_bytes()), before)
+
+    def test_retry_repairs_interrupted_catalog_without_new_discoveries(self):
+        before = c.INDEX.read_bytes()
+        with patch.object(online, "read_public", return_value=capture(E,A,B,C,D)) as fetch:
+            first = online.sync(full=True)
+            c.atomic(c.INDEX, before)  # process stopped after public.json, before catalog.json
+            retry = online.sync(full=True)
+            self.assertEqual((retry["changed"], retry["added"], retry["ids"]), (True, 0, []))
+            self.assertEqual(retry["lastChange"], first["lastChange"])
+            self.assertEqual([row["id"] for row in online.updates()], [E])
+            rows = Library(catalog.snapshot()).search(scope="updates")["items"]
+            self.assertEqual([row["id"] for row in rows], [E])
+            with patch.object(catalog, "build", side_effect=AssertionError("unnecessary rebuild")):
+                self.assertFalse(online.sync(full=True)["changed"])
+            self.assertEqual(fetch.call_count, 3)
+
+    def test_same_second_discoveries_preserve_both_batch_links(self):
+        feed = online.merge(CFG, online.state(), capture(E,A,B,C,D), NOW, True, {C,D})
+        c.dump(online.feed_file(), feed)
+        catalog.snapshot(True)
+        self.assertEqual([row["id"] for row in online.updates(batch=NOW)], [A,B])
+        self.assertEqual([row["id"] for row in online.updates()], [E])
+        self.assertEqual([row["id"] for row in online.updates(since=NOW[:10])], [E,A,B])
+        self.assertIn("updates --batch " + feed["lastChange"], online.feed_request())
+        self.assertEqual(feed["entries"][E]["first"], feed["lastChange"])
+
     def test_explicit_source_only(self):
         with patch.object(online,"read_public",side_effect=AssertionError), self.assertRaises(c.WatchError):
             online.sync(LINK.replace("12345","23456"))
@@ -218,6 +269,14 @@ class PublicWorkflow(unittest.TestCase):
             public_sample.sample(F)
         with self.assertRaises(c.WatchError):
             public_sample.save_sample(A,dict(id=B,start=0,end=9,duration=20),{},NOW)
+
+    def test_status_separates_last_check_from_discovery(self):
+        with patch.object(online, "read_public", return_value=capture(A,B,C,D)):
+            self.assertEqual(online.sync(full=True)["added"], 0)
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            watch.run(watch.cli().parse_args(["status"]))
+        self.assertIn("当次新增 0 项", output.getvalue())
+        self.assertIn(f"发现于 {NOW}，共 2 项", output.getvalue())
 
     def test_batch_clock_and_copy_prompt(self):
         feed=online.state()

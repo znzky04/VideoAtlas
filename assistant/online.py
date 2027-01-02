@@ -165,19 +165,30 @@ def merge(cfg, old, raw, now, full, initial):
         current = current[:offset] + previous
     else:
         full = True
-        if previous and len(batch) < len(previous) and len(batch) < total and previous[-1] not in batch:
-            raise WatchError("列表未展开到上次的末尾，保留原记录。请稍后再检查。")
+        gap = total - len(batch)
+        if gap:
+            # A timeout is not an end marker. New cards can hide a lost tail even when
+            # the number of readable cards is higher than on the previous check.
+            rendered, skipped = raw.get("rendered"), raw.get("skipped")
+            accounted = (type(rendered) is int and type(skipped) is int
+                         and rendered == total and skipped == gap)
+            stable = previous and previous_set.issubset(batch) and gap <= old["total"] - len(previous)
+            if raw.get("endSeen") is not True and not accounted and not stable:
+                raise WatchError("公开夹未确认展开到末尾，保留原记录。请稍后再检查。")
     known = old.get("entries", {})
     added = [k for k in current if k not in known and k not in initial] if old or initial else []
-    entries = dict(known)
-    for key, r in batch.items():
-        entries[key] = dict(title=r["title"], first=known.get(key, {}).get("first", now))
-    missing = len(previous_set - set(current)) if full else old["previousMissing"]
     batches = dict(old.get("batches", {}))
     if old.get("lastChange"):
         batches.setdefault(old["lastChange"], old["updates"])
     if added:
-        batches[now] = list(dict.fromkeys(added + batches.get(now, [])))
+        # Already copied --batch links must keep pointing to exactly the same IDs.
+        while now in batches:
+            now = (datetime.fromisoformat(now) + timedelta(microseconds=1)).isoformat()
+        batches[now] = added
+    entries = dict(known)
+    for key, r in batch.items():
+        entries[key] = dict(title=r["title"], first=known.get(key, {}).get("first", now))
+    missing = len(previous_set - set(current)) if full else old["previousMissing"]
     return dict(**cfg, entries=entries, current=current, batches=batches,
                 name=clean(raw.get("title"), 64) or "公开收藏",
                 updates=added or old.get("updates", []), lastChange=now if added else old.get("lastChange", ""),
@@ -189,7 +200,7 @@ def merge(cfg, old, raw, now, full, initial):
 def sync(link="", *, full=False):
     """Read once after an explicit user request. Never schedule from saved state."""
     from actions import writer
-    from catalog import snapshot
+    from catalog import public_revision, snapshot
     old = state()
     if not link and not old:
         raise WatchError("先提供一个公开收藏夹链接。")
@@ -211,7 +222,9 @@ def sync(link="", *, full=False):
         current = state()
         if current != old:
             raise WatchError("另一个窗口刚更新了此收藏夹，请刷新。")
-        changed = (feed["current"] != old.get("current") or feed["entries"] != old.get("entries"))
+        # A process can exit after replacing public.json but before updating the catalog.
+        changed = (feed["current"] != old.get("current") or feed["entries"] != old.get("entries")
+                   or snapshot()["info"].get("public_revision") != public_revision(feed))
         c.guard(10_000_000)
         c.dump(feed_file(), feed)
         try:

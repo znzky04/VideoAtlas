@@ -49,6 +49,7 @@
 !/assistant/web/mark.svg
 /assistant/tests/*
 !/assistant/tests/test_local.py
+!/assistant/tests/test_excerpts.py
 !/assistant/tests/test_online.py
 !/assistant/tests/test_demo.py
 !/assistant/tests/test_douyin.py

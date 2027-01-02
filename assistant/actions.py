@@ -61,6 +61,11 @@ def writer(timeout=24):
         f.close()
 
 
+def queue_only(row):
+    # Earlier catalogs kept the queue's group even after an import into favorites.
+    return row["group"] == "新增" and not row.get("dy_order") and not row["usable"]
+
+
 def change_queue(values, remove=False, *, title="", author=""):
     if not 1 <= len(values) <= 60:
         raise WatchError("请一次输入 1 到 60 个作品，每行一条完整链接或编号。")
@@ -77,7 +82,7 @@ def change_queue(values, remove=False, *, title="", author=""):
             r = data["rows"].get(k)
             if r:
                 r.pop("queued", None)
-                if r["group"] == "新增" and not r["usable"] and not r["docs"]:
+                if queue_only(r) and not r["docs"]:
                     data["rows"].pop(k)
             continue
         if k.startswith("local-") and k not in data["rows"]:
@@ -110,7 +115,7 @@ def save_note(value, body, at=None):
         raise WatchError("笔记请写 1 到 24000 字。")
     if SECRET.search(text):
         raise WatchError("笔记看起来含有凭据字段，请移除后再保存。")
-    if r["group"] == "新增" and not r["usable"] and not r["lines"]:
+    if queue_only(r) and not r["lines"]:
         raise WatchError("仅有一个待看编号，收到素材后再保存使用笔记。")
     if at is not None:
         if r["kind"] != "video" or not r["usable"] or not (r["duration"] or r["stated"]):
@@ -134,6 +139,37 @@ def save_note(value, body, at=None):
     return path
 
 
+def focused_lines(row, at, budget):
+    """Choose whole evidence lines by distance, then restore chronological order."""
+    candidates = []
+    for start, end, text, repeat in row["segments"]:
+        distance = max(start-at, at-(end or start), 0)
+        if not repeat and distance <= 40:
+            candidates.append((distance, start, f"{timestamp(start)} · {text}"))
+    for fact in row["facts"]:
+        start = fact["time"]
+        if abs(start-at) <= 40:
+            candidates.append((abs(start-at), start, f"本机复核笔记 {timestamp(start)} · {fact['text']}"))
+    if not candidates:
+        return ["所选时间前后 40 秒内没有可引用的字幕、转写或画面复核。"]
+    title = "导入字幕" if row.get("subtitles") else "自动转写"
+    if not row["segments"]:
+        title = "画面复核"
+    heading = f"{title}摘录 · 所选时间前后 40 秒内"
+    notice = "（篇幅有限，已省略部分内容）"
+    remaining = budget - len(heading) - len(notice) - 1
+    chosen = []
+    for _, start, line in sorted(candidates, key=lambda x: (x[0], abs(x[1]-at))):
+        if len(line)+1 <= remaining:
+            chosen.append((start, line))
+            remaining -= len(line)+1
+        elif not chosen:
+            return [heading, line[:max(0, remaining-2)] + "…", notice]
+    if len(chosen) < len(candidates):
+        heading += notice
+    return [heading] + [text for _, text in sorted(chosen, key=lambda x: x[0])]
+
+
 def excerpt_for_chat(row, at, budget):
     """Text-only handoff selected explicitly by the user. No paths, files or personal notes."""
     out = [f"【{row['id']} · {row['title'][:100]}】{row['label']}"]
@@ -141,12 +177,14 @@ def excerpt_for_chat(row, at, budget):
         return out + ["访问受限，未提供作品内容。"]
     if not row["usable"]:
         out.append("没有视频、图像或语音转写。")
-    out.extend("注意 · "+s for s in row["warnings"][:4])
+    out.extend("注意 · "+(s if len(s)<=240 else s[:239]+"…") for s in row["warnings"][:4])
+    if at is not None and (row["segments"] or row["facts"]):
+        out.extend(focused_lines(row, at, budget - sum(len(s)+1 for s in out)))
+        return "\n".join(out).splitlines()
     for f in row["facts"]:
         out.append(f"本机复核笔记 {timestamp(f['time'])} · {f['text']}")
     if row["segments"]:
-        seq = [s for s in row["segments"] if not s[3] and
-               (at is None or s[0] <= at+40 and (s[1] or s[0]) >= at-40)]
+        seq = [s for s in row["segments"] if not s[3]]
         title = "导入字幕" if row.get("subtitles") else "自动转写"
         lines = [f"{timestamp(s[0])} · {s[2]}" for s in seq]
         start = sum(len(x)+1 for x in out)
@@ -163,7 +201,8 @@ def excerpt_for_chat(row, at, budget):
     elif not row["facts"]:
         out.append("没有可用字幕或画面复核文字，不能判断具体步骤。")
     text = "\n".join(out)
-    return (text if len(text)<=budget else text[:budget]+"…（其余省略）").splitlines()
+    suffix = "…（其余省略）"
+    return (text if len(text)<=budget else text[:budget-len(suffix)]+suffix).splitlines()
 
 
 def task(ids, mode="summary", question="", *, at=None, excerpts=None):
@@ -197,7 +236,8 @@ def task(ids, mode="summary", question="", *, at=None, excerpts=None):
 def detail(row, paths=False):
     from search import brief
     result = brief(row)
-    result.update(warnings=row["warnings"], parts=row["parts"], audio_duration=row["audio_duration"],
+    result.update(can_note=not queue_only(row) or bool(row["lines"]),
+                  warnings=row["warnings"], parts=row["parts"], audio_duration=row["audio_duration"],
                   transcript=row["segments"], dropped=row["dropped"], facts=row["facts"],
                   has_video=bool(row["video"]), has_audio=bool(row["audio"]),
                   frameTimes=[t for t, p in row["frames"]],

@@ -179,7 +179,9 @@ def run(args):
             print(status_line(info))
             if public["configured"]:
                 print(f"公开夹「{public['name']}」可查 {public['visible']} / 页面显示 {public['total']} 项，"
-                      f"最近一批新增 {public['updates']} 项，检查于 {public['checked']}。")
+                      f"上次检查于 {public['checked']}，当次新增 {public['added']} 项。")
+                if public["lastChange"]:
+                    print(f"最近有新增的一批发现于 {public['lastChange']}，共 {public['updates']} 项。")
             if dy["configured"]:
                 what = "授权收藏核对" if dy.get("channel") == "account" else "本机清单导入"
                 print(f"抖音上次{what}于 {dy['checked']}，当次新增 {dy['added']} 项。{dy.get('coverage', '')}")

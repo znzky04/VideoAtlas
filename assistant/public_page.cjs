@@ -32,13 +32,16 @@ async function folder(page,opts) {
   const item=list.locator(".action-list-item-wrap");
   await item.first().waitFor({state:"visible",timeout:9500}).catch(()=>{});
   if(!await item.count()) return {error:"unavailable"};
-  const header=await table.evaluate(el=>{
+  const readHeader=()=>table.evaluate(el=>{
     const a=el.querySelector('.list-display-name a[href], a[href*="space.bilibili.com/"]');
     return {count:el.querySelector(".list-count")?.innerText || "", name:el.querySelector(".list-title")?.innerText||"",
-      owner:a?.hostname==="space.bilibili.com" ? a.pathname.split("/")[1] : ""};
+      owner:a?.hostname==="space.bilibili.com" ? a.pathname.split("/")[1] : "", path:location.pathname};
   });
-  if(header.owner!==opts.owner || new URL(page.url()).pathname!=="/list/ml"+opts.fid) return {error:"identity"};
-  const count=/^\s*1\s*\/\s*([1-9]\d*)\s*$/.exec(header.count);
+  const isTarget=h=>h.owner===opts.owner && h.path==="/list/ml"+opts.fid;
+  const counter=/^\s*1\s*\/\s*([1-9]\d*)\s*$/;
+  const header=await readHeader();
+  if(!isTarget(header))return {error:"identity"};
+  const count=counter.exec(header.count);
   if(!count || +count[1]>2000) return {error:"range"};
   const total=+count[1], seen=new Map();
   let rendered=0, endSeen=false, skipped=0;
@@ -57,18 +60,32 @@ async function folder(page,opts) {
     const last=batch.at(-1)?.id;
     await list.evaluate(el=>{el.scrollTop=el.scrollHeight;});
     try {
-      await page.waitForFunction(key=> {
+      await page.waitForFunction(({key,count})=> {
         const a=document.querySelectorAll(".action-list-container .action-list .action-list-item-wrap");
-        return a.length>0 && a[a.length-1].dataset.key!==key;
-      },last,{timeout:5200,polling:180});
+        return a.length>0 && (a.length!==count || (a[a.length-1].dataset.key||"")!==key);
+      },{key:last,count:batch.length},{timeout:5200,polling:180});
     }catch{
-      endSeen=await list.evaluate(el=>/没有更多|已经到底|到底了|已到达底部|已加载全部|全部加载完毕/.test(el.innerText.slice(-80)));
+      // Only a visible footer after the last inspected card can confirm the end.
+      // A work title may itself contain e.g. "到底了".
+      endSeen=await list.evaluate((el,{key,count})=>{
+        const cards=el.querySelectorAll(".action-list-item-wrap");
+        let node=cards[cards.length-1];
+        if(cards.length!==count || (node.dataset.key||"")!==key)return false;
+        const footer=/^(?:没有更多(?:内容)?了?|已经到底了?|到底了|已到达底部|已加载全部|全部加载完毕)[。！!~～.]*$/;
+        for(;node && node!==el;node=node.parentElement) {
+          for(let next=node.nextElementSibling;next;next=next.nextElementSibling) {
+            if(next.getClientRects().length && footer.test((next.innerText||"").trim()))return true;
+          }
+        }
+        return false;
+      },{key:last,count:batch.length});
       break;
     }
     await page.waitForTimeout(420);
   }
-  const end=await table.locator(".list-count").innerText();
-  if(end!==header.count || seen.size>total || !seen.size) return {error:"changed"};
+  const end=await readHeader();
+  if(!isTarget(end))return {error:"identity"};
+  if(counter.exec(end.count)?.[1]!==count[1] || seen.size>total || !seen.size) return {error:"changed"};
   return {rows:[...seen.values()],total,title:header.name.slice(0,100),owner:header.owner,fid:opts.fid,rendered,skipped,endSeen};
 }
 

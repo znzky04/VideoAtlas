@@ -157,6 +157,32 @@ class DouyinWorkflow(unittest.TestCase):
         self.assertEqual(douyin.sync(ONE)["added"], 0)
         self.assertEqual(douyin.state()["updates"], [TWO])
 
+    def test_removing_from_queue_preserves_favorite_and_discovery(self):
+        actions.change_queue([VIDEO, NOTE])
+        douyin.sync(VIDEO + "\n" + NOTE)
+        before = douyin.location().read_bytes()
+        actions.change_queue([VIDEO, NOTE], remove=True)
+        lib = Library(catalog.snapshot())
+        self.assertEqual(lib.search(scope="queue")["total"], 0)
+        for scope in ("dy-favorites", "dy-updates"):
+            self.assertEqual([r["id"] for r in lib.search(scope=scope)["items"]], [ONE, TWO])
+        self.assertEqual([r["id"] for r in online.updates(source="dy")], [ONE, TWO])
+        self.assertEqual(douyin.location().read_bytes(), before)
+
+    def test_legacy_queued_favorite_allows_notes_and_survives_done(self):
+        actions.change_queue([VIDEO, NOTE])
+        douyin.sync(VIDEO + "\n" + NOTE)
+        data = catalog.snapshot()
+        for key in (ONE, TWO):
+            data["rows"][key]["group"] = "新增"
+        c.dump(c.INDEX, data)
+        actions.save_note(ONE, "待核对白卡角度")
+        actions.change_queue([VIDEO, NOTE], remove=True)
+        self.assertIn(TWO, catalog.snapshot()["rows"])
+        lib = Library(catalog.snapshot(True))
+        self.assertEqual(lib.search("白卡角度", scope="notes")["total"], 1)
+        self.assertEqual(lib.search(scope="dy-favorites")["total"], 2)
+
     def test_keeps_subtitles_and_queue(self):
         actions.change_queue([VIDEO], title="旧清单中的名称")
         sub = self.root / (ONE + ".srt")

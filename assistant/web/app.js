@@ -264,8 +264,10 @@ async function openDetail(r, click, options={}) {
   state.frames = d.frameTimes.map((t,i)=>({kind:"frame",i,t}));
   for(let i=0;i<d.sheets;i++) state.frames.push({kind:"sheet",i,t:null});
   state.position = options.position ?? r.hit?.start ?? null;
-  state.index = state.position != null ? nearestIndex(state.position) : r.hit?.frame ?? d.thumbnail ?? 0;
+  const hitFrame = options.position == null ? r.hit?.frame : null;
+  state.index = hitFrame ?? (state.position != null ? nearestIndex(state.position) : d.thumbnail ?? 0);
   state.tab = options.tab || (r.hit?.kind === "使用笔记" ? "notes" : r.hit?.doc != null || d.kind === "guide" ? "docs" :
+    r.hit?.segment != null ? "words" : r.hit?.fact != null ? "facts" :
     state.view === "notes" ? "notes" : d.facts.length ? "facts" : d.segments ? "words" :
     d.docs.length ? "docs" : "overview");
   const head = el("div","reader-head"), tools = el("div","reader-actions"), info = el("div","source-line");
@@ -473,8 +475,7 @@ function renderTab(name) {
     select.onchange=()=>renderDoc(d.id,Number(select.value),prose,Number(select.value)===state.hits?.doc ? state.hits.line : null);
     select.onchange();
   } else if(name==="notes") {
-    const canSave = !(d.group==="新增" && !d.usable && !d.docs.length);
-    if(canSave) {
+    if(d.can_note) {
       const text=el("textarea"); text.id="noteText"; text.rows=3;text.maxLength=24000;
       text.placeholder="这次试了什么？有效的参数、效果和待验证的地方…";
       text.setAttribute("aria-label","使用笔记正文");
@@ -639,7 +640,8 @@ function taskDialog(ids) {
   },"primary","copy");
   async function update() {
     const seq=++version;submit.disabled=true;
-    hint.textContent=attach.checked ? "含所选资料的文字，请预览后再粘贴。不会复制个人使用笔记或媒体文件。" : "粘贴到能读本机目录的 AI 对话。只复制本机入口、编号和要求，不会上传视频。";
+    hint.textContent=attach.checked ? (at!=null ? "优先摘录所选时间前后 40 秒内的内容。" : "")+
+      "请预览后再粘贴。不会复制个人使用笔记或媒体文件。" : "粘贴到能读本机目录的 AI 对话。只复制本机入口、编号和要求，不会上传视频。";
     try {
       const res=await api("task",{ids,mode,goal:goal.value,at,excerpts:attach.checked});
       if(seq!==version)return;

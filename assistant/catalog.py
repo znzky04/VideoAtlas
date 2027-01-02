@@ -5,6 +5,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import hashlib
+import json
 from pathlib import Path
 import re
 from common import (APP, ART, BRIDGE, BV, DY, DY_ID, ID, INDEX, NOTES, ROOT, STORE,
@@ -275,6 +276,12 @@ def add_guides(rows):
             rows[key] = row
 
 
+def public_revision(feed):
+    """Only the fields used to build the local rows, independent of check time."""
+    fields = [feed["current"], feed.get("updates", []), feed["entries"]]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
 def attach_public(rows):
     """Keep the old snapshot, previously seen entries and latest readable order distinct."""
     path = STORE / "public.json"
@@ -296,6 +303,7 @@ def attach_public(rows):
             row["title"] = title
         if not row["public_order"]:
             warn(row, "此前在公开夹见过，本次未读取到。保留历史资料。")
+    return public_revision(feed)
 
 
 def attach_local(rows):
@@ -609,7 +617,7 @@ def build(persist=True):
     bili_catalog(rows, info)
     dy_catalog(rows, info)
     add_guides(rows)
-    attach_public(rows)
+    info["public_revision"] = attach_public(rows)
     attach_local(rows)
     import douyin
     info["dy_revision"] = douyin.attach(rows)
